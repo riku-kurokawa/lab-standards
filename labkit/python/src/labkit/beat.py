@@ -106,6 +106,9 @@ def status_lines(root: Path) -> list[str]:
     lines += state.question_lines(root)
     claims = list_claims(root, "open")
     lines.append(f"- open な主張: {len(claims)} 件（`labkit claim list`）")
+    from labkit.post import feed_lines
+
+    lines += feed_lines(root)
     return lines
 
 

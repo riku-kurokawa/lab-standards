@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import re
 import shutil
 from pathlib import Path
@@ -46,6 +47,39 @@ def list_posts(root: Path) -> list[dict]:
             out.append(read_json(p))
         except (ValueError, OSError):
             continue
+    return out
+
+
+def feed_lines(root: Path, now: _dt.datetime | None = None) -> list[str]:
+    """拍の最初に出す、フィード（人間の入口）の状態. 投稿が quiet_hours（lab.toml の [post]。既定 24）より空いたら促す.
+
+    投稿は「しないのが既定」だが、何も届かない日が続くと人間は進み具合を知る手段が無い（実際に 0 本のまま数日回った）。
+    """
+    from labkit.config import load_lab
+
+    now = now or _dt.datetime.now().astimezone()
+    quiet = float(load_lab(root)["post"].get("quiet_hours", 24))
+    posts = list_posts(root)
+    times = []
+    for p in posts:
+        try:
+            t = _dt.datetime.fromisoformat(str(p.get("created", "")))
+        except ValueError:
+            continue
+        times.append(t if t.tzinfo else t.astimezone())
+    day = [t for t in times if (now - t).total_seconds() <= 86400]
+    if not times:
+        head = "- フィード（`labkit view`）: 投稿はまだ 0 本"
+        gap = None
+    else:
+        gap = (now - max(times)).total_seconds() / 3600
+        head = f"- フィード（`labkit view`）: 直近 24 時間 {len(day)} 本、最後の投稿は {gap:.0f} 時間前"
+    out = [head]
+    if quiet and (gap is None or gap >= quiet):
+        out.append(
+            f"- **フィードが {quiet:.0f} 時間以上空いている。** この拍の終わりに `labkit post` で 1 件書く（主線の答えが動いた・撤回・相談が"
+            "無ければ、主線の進み具合の節目 `--kind milestone` でよい。書き方は skill beat の post.md）"
+        )
     return out
 
 
