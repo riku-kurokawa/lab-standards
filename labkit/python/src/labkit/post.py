@@ -58,7 +58,7 @@ def feed_lines(root: Path, now: _dt.datetime | None = None) -> list[str]:
     from labkit.config import load_lab
 
     now = now or _dt.datetime.now().astimezone()
-    quiet = float(load_lab(root)["post"].get("quiet_hours", 24))
+    quiet = float(load_lab(root)["post"]["quiet_hours"])
     posts = list_posts(root)
     times = []
     for p in posts:
