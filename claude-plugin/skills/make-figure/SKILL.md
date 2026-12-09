@@ -57,7 +57,7 @@ description: 図・グラフ・プロットを作る・直す・見た目を調�
 ## 型を直す・足す手順
 
 1. `labkit fig list <型>` の末尾の「ファイル:」が型の場所。本体の clone（git 管理下）ならそのまま編集できる。
-   プロジェクトの `.venv` の中（タグで入れた写し）なら、本体の clone を直してからプロジェクトの版を上げる（本体の README）。
+   プロジェクトの `.venv` の中（タグで入れた写し）なら、本体の clone を直し、プロジェクトの依存を clone に向ける（`uv add --editable ../lab-standards`）か版を上げる。
 2. 編集 → プロジェクトで図を作り直して png を確かめる → 本体で `make test`。
 3. 本体で commit して push する（メッセージに何をなぜ変えたか）。開発ログに 1 行残す。
 4. **新しい型**: `templates/` の近い型を写して `<名前>.py` を作る（docstring の 1 行目・例・決めごと、`@template(名前, required=[...], defaults={...})`、`draw(spec, ctx, ax)`）。

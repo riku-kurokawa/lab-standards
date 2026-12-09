@@ -27,31 +27,19 @@ lab-standards/
 
 ## 入れる
 
-```bash
-git clone https://github.com/riku-kurokawa/lab-standards.git ~/dev/lab-standards   # 型を育てる場所
-```
-
-**どのプロジェクトからでも使う（おすすめ）**: clone をそのまま参照するので、型を直すとすぐ全プロジェクトに効く。
+本体をプロジェクトの隣に clone し、プロジェクトからそのまま参照する。型を直すと、その場で全プロジェクトの図に効く。
 
 ```bash
-uv tool install --editable ~/dev/lab-standards        # labkit コマンドが PATH に入る
+git clone https://github.com/riku-kurokawa/lab-standards.git ../lab-standards      # プロジェクトの隣に置く
+uv add --editable ../lab-standards                                                 # pyproject.toml に labkit = { path = "../lab-standards", editable = true }
+uv run labkit fig list
 ```
 
-**プロジェクトのコードから `from labkit import ...` も使う**: プロジェクトの依存に足す。
+- 版を固定したいとき（共有・HPC）: `uv add "labkit @ git+https://github.com/riku-kurokawa/lab-standards@v3.0.0"`。
+- プロジェクトの外でも `labkit` コマンドを使うなら: `uv tool install --editable <clone>`。
+- Claude Code の skills: `/plugin marketplace add riku-kurokawa/lab-standards` → `/plugin install lab-rules@lab-standards`。
 
-```bash
-uv add --editable ~/dev/lab-standards                                             # clone を参照（型の変更がすぐ効く）
-uv add "labkit @ git+https://github.com/riku-kurokawa/lab-standards@v3.0.0"       # 版を固定（共有・HPC 向け）
-```
-
-**Claude Code の skills**:
-
-```
-/plugin marketplace add riku-kurokawa/lab-standards
-/plugin install lab-rules@lab-standards
-```
-
-プロジェクト側に要るものは無い（`lab.toml` も任意）。`figspecs/` と `docs/devlog/` は使うときにできる。
+プロジェクト側に用意するものは無い（`lab.toml` も任意）。`figspecs/` と `docs/devlog/` は使うときにできる。
 
 ## 図の型
 

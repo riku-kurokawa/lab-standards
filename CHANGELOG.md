@@ -5,7 +5,7 @@ v2.6.1 以前の履歴はタグ `v2.6.1` の `CHANGELOG.md` にある。
 ## v3.0.0 — 2026-12-09
 
 **図の型・開発ログ・run の記録だけにする**（`docs/decisions/0003-figures-and-devlog.md`）。関門・台帳・自律運用の仕組みと雛形を無くし、
-labkit を約 9,000 行から約 2,500 行にした。互換を壊す変更。
+labkit を約 9,200 行から約 3,100 行に、リポジトリ全体を約 16,500 行から約 4,300 行にした。互換を壊す変更。
 
 ### 残したもの
 
@@ -43,7 +43,8 @@ labkit を約 9,000 行から約 2,500 行にした。互換を壊す変更。
 ### 移行の手順（v2 のプロジェクト）
 
 1. `pyproject.toml` の labkit を新しい場所に向ける（`subdirectory` は要らない）:
-   `labkit = { git = "https://github.com/riku-kurokawa/lab-standards.git", tag = "v3.0.0" }`（clone を参照するなら `{ path = "<clone>", editable = true }`）→ `uv sync`。
+   隣に clone した本体を参照するなら `labkit = { path = "../lab-standards", editable = true }`、版を固定するなら
+   `labkit = { git = "https://github.com/riku-kurokawa/lab-standards.git", tag = "v3.0.0" }` → `uv sync`。
 2. 無くなった import を直す: `labkit.check` の `CITE_RE`・`RUN_ID_RE`・`num_matches`・`run_index` は `labkit.cite` に移った。
    `labkit.claims`（`list_claims`・`run_problem`）と `labkit.compare` の検査（`config_problems` など）を使うコードは、プロジェクトに写すか消す。
 3. `labkit check` を呼んでいる所を消す: `Makefile` の `check`、`.pre-commit-config.yaml` の `labkit-check`。
