@@ -130,8 +130,8 @@ labkit fig figspecs/sound_field_anim.toml   # → figures/sound_field_anim.mp4�
   1 枚あたりは速く、1080p で 650 フレームより長い動画で得になる。この機械での実測）。
 - 色の範囲は全フレームで共通（`options.clim` が無ければ全フレームの最小・最大、`diverging` は絶対値の最大）。
 - 使えるのは等間隔の格子・線形の軸の heatmap（panels・under と over の色を持つカラーマップは不可）。止め絵（pdf・png）は今までどおり matplotlib だけで作る。
-  同じ名前の図を止め絵と動画で切り替えると、labkit が前に作った種類の出力（pdf か mp4）は消える。
   PDF はベクタ形式で GPU の出番が無く、1 枚 1〜3 秒の大半は Python の起動と PDF の書き出しだからである（`docs/decisions/0004-gpu-animation.md`）。
+- 同じ名前の図を止め絵と動画で切り替えると、labkit が前に作った種類の出力（pdf か mp4）は消える（手で置いたものは消さない）。
 
 ## 開発ログ
 
