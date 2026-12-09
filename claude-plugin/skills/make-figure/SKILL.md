@@ -38,6 +38,10 @@ description: 図・グラフ・プロットを作る・直す・見た目を調�
    複数パネルは `template = "panels"` と `[[panel]]`（`labkit fig list panels`）。比べる図は `share = "both"`・`clim = "shared"` で物差しをそろえる。
 4. **出力する**: `labkit fig figspecs/<name>.toml [--run <run_id> | --data <dir>] [--out <dir>]`
    → `<name>.pdf`、`<name>.png`、`<name>.figmeta.json`（使った型・体裁・データの sha256・commit）。出力先は `--out` → `runs/<run_id>/figures/` → `figures/`。
+   **動く図（音場の時間変化など）**: heatmap の `z` を 3 次元 `z[フレーム, i, j]` にして `[animate]`（`fps`、任意で `t`・`label`）を足すと、
+   `<name>.mp4` と最初のフレームの `<name>.png` ができる（`labkit fig list heatmap` に例）。枠・文字・カラーバーは止め絵と同じ型のまま、
+   面だけを GPU で塗る（GPU が無ければ CPU で同じ絵になる）。要るもの: extra `gpu`（wgpu と ffmpeg。依存に `labkit[gpu]` と書く）。
+   確かめるときは png（動画に入る最初のフレームそのもの）を開く。色の範囲は全フレームで共通になる（`options.clim` で指定もできる）。
 5. **見て確かめる**: png を Read で開く。文字や凡例の重なり・小さすぎる文字は `labkit fig` が知らせる（凡例が重なるなら `legend_loc = "outside"` か `"direct"`）。
 
 ## 見た目を直したら、どこに書くか

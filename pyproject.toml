@@ -14,7 +14,8 @@ dependencies = [
 
 [project.optional-dependencies]
 polars = ["polars>=0.20"]
-dev = ["pytest>=8", "ruff>=0.17"]
+gpu = ["wgpu>=0.33", "imageio-ffmpeg>=0.6"]   # アニメーション（[animate]）: GPU で面を塗る wgpu と、動画にする ffmpeg
+dev = ["pytest>=8", "ruff>=0.17", "wgpu>=0.33", "imageio-ffmpeg>=0.6"]
 
 [project.scripts]
 labkit = "labkit.cli:main"

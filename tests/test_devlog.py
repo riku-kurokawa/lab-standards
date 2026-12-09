@@ -27,6 +27,11 @@ def test_devlog_is_created_and_only_the_auto_block_is_rewritten(git_project):
     assert "未コミット: src/new.py" in text and f"- {d.name}  finished  1.5 s" in text
     assert empty_sections(p) == ["結果・観察", "未解決・次の作業"]
     assert section_bodies(text)["目的"] == "速度を測る\n"
+    for i in range(12):  # 多いときは最上位のディレクトリごとの件数にまとめる（開発ログを読める長さに保つ）
+        (git_project / "src" / f"m{i}.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
+    (git_project / "notes.md").write_text("メモ\n", encoding="utf-8", newline="\n")
+    text = update(git_project, "2026-12-09").read_text(encoding="utf-8")
+    assert "notes.md、src/ 13 件" in text and sum(x.startswith("- 未コミット") for x in text.splitlines()) == 1
 
 
 def test_devlog_dir_from_lab_toml_and_cli(git_project, capsys):

@@ -60,6 +60,7 @@ COMMON_KEYS = {
     "style",
     "share",
     "clim",
+    "animate",
 }
 SHARE = {"x": ("all", False), "y": (False, "all"), "both": ("all", "all")}
 
@@ -85,6 +86,8 @@ def load_spec(path: str | Path) -> dict:
     if spec["template"] == PANELS:
         if not spec.get("panel"):
             raise ValueError(f"{path}: panels には [[panel]] が 1 つ以上必要です")
+        if "animate" in spec:
+            raise ValueError(f"{path}: [animate] は 1 枚の図だけ（panels は動かせません）")
         for i, p in enumerate(spec["panel"]):
             if p.get("template") == PANELS:
                 raise ValueError(f"{path}: panel の入れ子はできません")
@@ -147,7 +150,7 @@ def render(
     out_dir: str | Path | None = None,
     data_dir: str | Path | None = None,
 ) -> list[Path]:
-    """figspec から図を作り、保存したファイル（pdf, png）を返す.
+    """figspec から図を作り、保存したファイル（pdf, png。[animate] があれば mp4, png）を返す.
 
     [data] の file は、data_dir（--data。--run なら runs/<run_id>/）からの相対パス。どちらも無ければプロジェクトのルートから。
     "data:processed/x.parquet" は data/ の中。出力先は out_dir → runs/<run_id>/figures → <ルート>/figures。
@@ -181,6 +184,11 @@ def render(
     import matplotlib.pyplot as plt
 
     ctx = Context(load=load)
+    frames = None
+    if "animate" in spec:  # 動画: 型は最初のフレームを描き、残りは animate が面だけを塗り替える
+        from labkit.figures import animate
+
+        ctx, frames = animate.prepare(spec, ctx, str(spec_path))
     if spec["template"] == PANELS:
         rows, cols = spec.get("layout", [1, len(spec["panel"])])
         sx, sy = SHARE[spec["share"]] if "share" in spec else (False, False)
@@ -229,14 +237,18 @@ def render(
                 msg + '\n（size を大きく、ラベルを短く、legend_loc を変える。lab.toml の [fig] overlap = "error"）'
             )
         print(msg, file=sys.stderr)
-    paths = []
-    for ext in ("pdf", "png"):
-        p = out / f"{name}.{ext}"
-        tmp = out / f".{name}.tmp.{ext}"
-        fig.savefig(tmp, format=ext, metadata={"Creator": f"labkit {__version__}"} if ext == "pdf" else None)
-        tmp.replace(p)
-        paths.append(p)
-    plt.close(fig)
+    paths, anim = [], None
+    try:
+        if frames is not None:
+            paths, anim = animate.write(fig, parts[0][1], frames, out, name)
+        for ext in () if frames is not None else ("pdf", "png"):
+            p = out / f"{name}.{ext}"
+            tmp = out / f".{name}.tmp.{ext}"
+            fig.savefig(tmp, format=ext, metadata={"Creator": f"labkit {__version__}"} if ext == "pdf" else None)
+            tmp.replace(p)
+            paths.append(p)
+    finally:
+        plt.close(fig)
     write_json_atomic(
         out / f"{name}.figmeta.json",
         {
@@ -250,6 +262,7 @@ def render(
             "labkit_version": __version__,
             "labkit_source": labkit_source(),
             "layout_issues": issues,
+            **({"animate": anim} if anim else {}),
         },
     )
     return paths

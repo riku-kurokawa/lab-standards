@@ -17,7 +17,8 @@ lab-standards/
 │   │   ├── templates/       1 ファイル 1 つの型（描き方・見た目の既定値・決めごと）
 │   │   ├── style.py         全部の図に共通の見た目（文字・色・線・大きさ）
 │   │   ├── common.py        どの型でも使う部品（軸ラベル・凡例・基準の線）
-│   │   └── layout.py        文字・凡例の重なりの検査
+│   │   ├── layout.py        文字・凡例の重なりの検査
+│   │   └── animate.py, gpufield.py, video.py   アニメーション（面を GPU で塗り、動画にする）
 │   ├── devlog.py            開発ログ
 │   ├── runs.py, io.py, runner.py …   run の記録とデータの保存
 │   └── cli.py               labkit コマンド
@@ -35,7 +36,8 @@ uv add --editable ../lab-standards                                              
 uv run labkit fig list
 ```
 
-- 版を固定したいとき（共有・HPC）: `uv add "labkit @ git+https://github.com/riku-kurokawa/lab-standards@v3.0.0"`。
+- 版を固定したいとき（共有・HPC）: `uv add "labkit @ git+https://github.com/riku-kurokawa/lab-standards@v3.1.0"`。
+- アニメーションを作るなら extra `gpu` も入れる（wgpu と ffmpeg）: `uv add --editable "../lab-standards[gpu]"`。
 - プロジェクトの外でも `labkit` コマンドを使うなら: `uv tool install --editable <clone>`。
 - Claude Code の skills: `/plugin marketplace add riku-kurokawa/lab-standards` → `/plugin install lab-rules@lab-standards`。
 
@@ -49,6 +51,7 @@ labkit fig list heatmap              # その型の説明・figspec の例・見
 labkit fig figspecs/sound_field.toml # → figures/sound_field.pdf, .png, .figmeta.json
 labkit fig figspecs/x.toml --run <run_id>      # データは runs/<run_id>/、出力は runs/<run_id>/figures/
 labkit fig figspecs/x.toml --data out/case1 --out figures/case1
+labkit fig figspecs/anim.toml        # [animate] があれば動画（下の「アニメーション」）
 ```
 
 ```toml
@@ -82,6 +85,50 @@ clim = [0.0, 1.2]
 
 いまある型: timeseries, band, spectrogram, psd, learning_curve, errorbar, bar, scatter, heatmap, histogram, boxplot, convergence, panels（複数パネル）。
 新しい型は `templates/` にファイルを 1 つ足す。作った図の `.figmeta.json` には、型の既定値を入れた後の体裁・使ったデータの sha256・commit が残る。
+
+### アニメーション（面を GPU で塗る）
+
+heatmap の `z` を 3 次元 `z[フレーム, i, j]` にして `[animate]` を足すと、動画になる。
+
+```toml
+# figspecs/sound_field_anim.toml
+template = "heatmap"
+size = "slide"                  # 16:9。発表に貼るなら style も "slide"
+style = "slide"
+
+[data]
+file = "data/processed/field_t.h5"
+z = "p"                         # p[フレーム, x, y]
+x = "x_mm"
+y = "y_mm"
+diverging = true
+
+[labels]
+x = "x [mm]"
+y = "y [mm]"
+colorbar = "Sound pressure [Pa]"
+
+[animate]
+fps = 30
+t = "t_ms"                      # 任意: フレームごとの値
+label = "t = {:.2f} ms"         # 任意: 軸の右上に出す
+# ほかに width（横の画素数、既定 1920）、axis（フレームの軸、既定 0）、encoder（"libx264" | "h264_nvenc"）
+```
+
+```bash
+labkit fig figspecs/sound_field_anim.toml   # → figures/sound_field_anim.mp4（H.264）, .png（最初のフレーム）, .figmeta.json
+```
+
+- 軸・目盛り・カラーバー・文字は、止め絵と同じ型が matplotlib で **1 回だけ** 描く。型に書いた見た目の決めごとがそのまま動画にも効く。
+- フレームごとに変わる面だけを GPU のシェーダー（wgpu）で塗る。塗った画素は matplotlib が同じフレームを描いたときと同じになる（テストが照合する）。
+  GPU が無い機械では同じ式を numpy で計算し、同じ画素の動画になる。どこで描いたかは figmeta の `animate` に残る。
+- 速さ（1920×1080、400×400 の場。CPU が 100 % 使われている機械での実測）: 面を塗るところだけで matplotlib の描き直し 約 5 枚/秒 → numpy 約 47 枚/秒 → GPU 約 128 枚/秒。
+  動画ファイルができるまでを通すと、matplotlib 約 2.4 枚/秒 → GPU 約 23 枚/秒（300 フレーム、libx264）。
+- 圧縮は libx264（CPU）が既定。`encoder = "h264_nvenc"` で NVIDIA の GPU に替えられる（1 本あたり 8〜28 秒の立ち上げと後始末がかかる代わりに
+  1 枚あたりは速く、1080p で 650 フレームより長い動画で得になる。この機械での実測）。
+- 色の範囲は全フレームで共通（`options.clim` が無ければ全フレームの最小・最大、`diverging` は絶対値の最大）。
+- 使えるのは等間隔の格子・線形の軸の heatmap（panels は不可）。止め絵（pdf・png）は今までどおり matplotlib だけで作る。
+  PDF はベクタ形式で GPU の出番が無く、1 枚 1〜3 秒の大半は Python の起動と PDF の書き出しだからである（`docs/decisions/0004-gpu-animation.md`）。
 
 ## 開発ログ
 

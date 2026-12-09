@@ -2,6 +2,20 @@
 
 v2.6.1 以前の履歴はタグ `v2.6.1` の `CHANGELOG.md` にある。
 
+## v3.1.0 — 2026-12-10
+
+**アニメーション（`[animate]`）: 面を GPU で塗る**（`docs/decisions/0004-gpu-animation.md`）。互換を保つ追加で、既存の figspec からは今までと同じ図が出る。
+
+- heatmap の figspec に `[animate]` を足し、`z` を 3 次元 `z[フレーム, i, j]` にすると、`<name>.mp4`（H.264）と `<name>.png`（最初のフレーム）ができる。
+  キー: `fps`（既定 30）、`width`（横の画素数、既定 1920）、`t`（フレームごとの値の配列）、`label`（軸の右上に出す書式）、`axis`（フレームの軸、既定 0）、
+  `encoder`（`"libx264"` 既定 | `"h264_nvenc"`）。
+- 軸・目盛り・カラーバー・文字は型が matplotlib で 1 回だけ描き、面だけを wgpu のシェーダーで塗る。画素は matplotlib が描いたときと同じ。
+  GPU が無ければ同じ式の numpy で描く。色の範囲は全フレームで共通にする。figmeta の `animate` にフレーム数・大きさ・描いた所・圧縮の方法が残る。
+- 速さの実測（1920×1080。CPU 100 % 使用中の機械）: 面を塗るだけで matplotlib 約 5 枚/秒 → GPU 約 128 枚/秒、動画ができるまでで 約 2.4 → 約 23 枚/秒。
+- 入れ方: extra `gpu`（wgpu・imageio-ffmpeg）。`uv add "labkit[gpu] @ git+https://github.com/riku-kurokawa/lab-standards@v3.1.0"`、
+  clone を参照しているなら `uv add --editable "../lab-standards[gpu]"`。入れなくても止め絵は今までどおり作れる。
+- `labkit devlog`: 未コミットのファイルが 10 件を超えたら、最上位のディレクトリごとの件数にまとめる（自動ブロックが長くなりすぎない）。
+
 ## v3.0.0 — 2026-12-09
 
 **図の型・開発ログ・run の記録だけにする**（`docs/decisions/0003-figures-and-devlog.md`）。関門・台帳・自律運用の仕組みと雛形を無くし、

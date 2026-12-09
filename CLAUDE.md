@@ -26,5 +26,6 @@
 | 全部の図の見た目 | `src/labkit/figures/style.py` |
 | どの型でも使う option（基準の線・凡例の位置など） | `src/labkit/figures/common.py` |
 | 図の入出力・来歴（figmeta） | `src/labkit/figures/__init__.py` |
+| アニメーション（`[animate]`。面を塗る GPU のシェーダー・動画の書き出し） | `src/labkit/figures/animate.py`・`gpufield.py`・`video.py` |
 | 開発ログの雛形・自動ブロック | `src/labkit/devlog.py` |
 | Claude への手順 | `claude-plugin/skills/*/SKILL.md`（反映は `/plugin marketplace update lab-standards`） |

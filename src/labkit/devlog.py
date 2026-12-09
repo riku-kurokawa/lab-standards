@@ -62,14 +62,23 @@ def _runs_of(root: Path, date: str) -> list[dict]:
     return out
 
 
+def _uncommitted(paths: list[str]) -> list[str]:
+    """未コミットのファイル。10 件までは 1 行ずつ、それより多ければ最上位のディレクトリごとに件数でまとめる（読める長さに保つ）."""
+    if len(paths) <= 10:
+        return [f"- 未コミット: {p}" for p in paths]
+    groups: dict[str, list[str]] = {}
+    for p in paths:
+        groups.setdefault(p.split("/", 1)[0] + "/" if "/" in p else p, []).append(p)
+    parts = [f"{top} {len(ps)} 件" if top.endswith("/") else top for top, ps in groups.items()]
+    return [f"- 未コミット {len(paths)} 件: " + "、".join(parts)]
+
+
 def auto_block(root: Path, date: str) -> str:
     commits = git(root, "log", "--oneline", f"--since={date} 00:00", f"--until={date} 23:59:59") or ""
     status = git_status(root)
     lines = [AUTO_START, f"## 変更ファイル（自動、{_dt.datetime.now().strftime('%H:%M')} 時点）", ""]
     lines += [f"- commit: {c}" for c in commits.splitlines()] or ["- 今日の commit はありません"]
-    lines += [f"- 未コミット: {p}" for _, p in status[:30]]
-    if len(status) > 30:
-        lines.append(f"- …ほか {len(status) - 30} 件")
+    lines += _uncommitted([p for _, p in status])
     lines += ["", "## 実行した run（自動）", ""]
     runs = _runs_of(root, date)
     for m in runs:
