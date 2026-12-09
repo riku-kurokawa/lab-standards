@@ -1,7 +1,7 @@
 {
   "name": "lab-rules",
   "displayName": "Lab Rules",
-  "version": "3.1.1",
+  "version": "3.1.2",
   "description": "lab-standards の skills: 図を型から作って型を育てる（make-figure）、読みやすい開発ログ（write-devlog）、実験を run として記録する（new-experiment）。hooks は無い",
   "author": {
     "name": "lab-standards"

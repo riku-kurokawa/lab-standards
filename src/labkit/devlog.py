@@ -64,12 +64,15 @@ def _runs_of(root: Path, date: str) -> list[dict]:
 
 
 def _uncommitted(paths: list[str]) -> list[str]:
-    """未コミットのファイル。10 件までは 1 行ずつ、それより多ければ最上位のディレクトリごとに件数でまとめる（読める長さに保つ）."""
+    """未コミットのファイル。10 件までは 1 行ずつ、それより多ければ最上位のディレクトリごとに件数でまとめる（読める長さに保つ）.
+    まとめても 10 個より多ければ、件数の多い順に 10 個と「ほか N 件」."""
     if len(paths) <= 10:
         return [f"- 未コミット: {p}" for p in paths]
     tops = Counter(p.split("/", 1)[0] + "/" if "/" in p else p for p in paths)
-    parts = [f"{top} {n} 件" if top.endswith("/") else top for top, n in tops.items()]
-    return [f"- 未コミット {len(paths)} 件: " + "、".join(parts)]
+    items = tops.most_common() if len(tops) > 10 else list(tops.items())  # most_common は同じ件数なら元の順
+    parts = [f"{top} {n} 件" if top.endswith("/") else top for top, n in items[:10]]
+    rest = sum(n for _, n in items[10:])
+    return [f"- 未コミット {len(paths)} 件: " + "、".join(parts) + (f"、ほか {rest} 件" if rest else "")]
 
 
 def auto_block(root: Path, date: str) -> str:

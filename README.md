@@ -36,7 +36,7 @@ uv add --editable ../lab-standards                                              
 uv run labkit fig list
 ```
 
-- 版を固定したいとき（共有・HPC）: `uv add "labkit @ git+https://github.com/riku-kurokawa/lab-standards@v3.1.1"`。
+- 版を固定したいとき（共有・HPC）: `uv add "labkit @ git+https://github.com/riku-kurokawa/lab-standards@v3.1.2"`。
 - アニメーションを作るなら extra `gpu` も入れる（wgpu と ffmpeg）: `uv add --editable "../lab-standards[gpu]"`。
 - プロジェクトの外でも `labkit` コマンドを使うなら: `uv tool install --editable <clone>`。
 - Claude Code の skills: `/plugin marketplace add riku-kurokawa/lab-standards` → `/plugin install lab-rules@lab-standards`。
@@ -111,8 +111,8 @@ colorbar = "Sound pressure [Pa]"
 [animate]
 fps = 30
 t = "t_ms"                      # 任意: フレームごとの値
-label = "t = {:.2f} ms"         # 任意: 軸の右上に出す
-# ほかに width（横の画素数、既定 1920）、axis（フレームの軸、既定 0）、encoder（"libx264" | "h264_nvenc"）
+label = "t = {:.2f} ms"         # 任意: 軸の右上に出す書式（{} に値が入る。省くと t の値そのまま）
+# ほかに width（横の画素数、既定 1920、320 以上）、axis（フレームの軸、既定 0）、encoder（"libx264" | "h264_nvenc"）
 ```
 
 ```bash
@@ -121,13 +121,16 @@ labkit fig figspecs/sound_field_anim.toml   # → figures/sound_field_anim.mp4�
 
 - 軸・目盛り・カラーバー・文字は、止め絵と同じ型が matplotlib で **1 回だけ** 描く。型に書いた見た目の決めごとがそのまま動画にも効く。
 - フレームごとに変わる面だけを GPU のシェーダー（wgpu）で塗る。塗った画素は matplotlib が同じフレームを描いたときと同じになる（テストが照合する）。
+  ただし、半透明の線・帯・文字どうしが面の上で重なる画素（軸の角など）は 1〜2 階調、float32 で丸められた座標の格子ではセルの境界が 1 画素ずれることがある。
   GPU が無い機械では同じ式を numpy で計算し、同じ画素の動画になる。どこで描いたかは figmeta の `animate` に残る。
+- フレームごとの文字（`label`）は題と同じ高さに出る。題と重なれば、止め絵と同じく図の体裁の検査が知らせる（`overlap = "error"` なら作らない）。
 - 速さ（1920×1080、400×400 の場。CPU が 100 % 使われている機械での実測）: 面を塗るところだけで matplotlib の描き直し 約 5 枚/秒 → numpy 約 47 枚/秒 → GPU 約 128 枚/秒。
   動画ファイルができるまでを通すと、matplotlib 約 2.4 枚/秒 → GPU 約 23 枚/秒（300 フレーム、libx264）。
 - 圧縮は libx264（CPU）が既定。`encoder = "h264_nvenc"` で NVIDIA の GPU に替えられる（1 本あたり 8〜28 秒の立ち上げと後始末がかかる代わりに
   1 枚あたりは速く、1080p で 650 フレームより長い動画で得になる。この機械での実測）。
 - 色の範囲は全フレームで共通（`options.clim` が無ければ全フレームの最小・最大、`diverging` は絶対値の最大）。
-- 使えるのは等間隔の格子・線形の軸の heatmap（panels は不可）。止め絵（pdf・png）は今までどおり matplotlib だけで作る。
+- 使えるのは等間隔の格子・線形の軸の heatmap（panels・under と over の色を持つカラーマップは不可）。止め絵（pdf・png）は今までどおり matplotlib だけで作る。
+  同じ名前の図を止め絵と動画で切り替えると、labkit が前に作った種類の出力（pdf か mp4）は消える。
   PDF はベクタ形式で GPU の出番が無く、1 枚 1〜3 秒の大半は Python の起動と PDF の書き出しだからである（`docs/decisions/0004-gpu-animation.md`）。
 
 ## 開発ログ

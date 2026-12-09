@@ -6,10 +6,12 @@ animate.py が使う。GPU（wgpu の自作シェーダー: FieldCompositor）�
 座標は出力の画素（左上が原点）で、画素は中心 (x + 0.5, y + 0.5) で値を読む。matplotlib（Agg）がアンチエイリアス無しの
 pcolormesh を描いたときと同じ画素になるように、次の決まりにしてある:
   * セルが持つ画素の中心 c は 下端 < c <= 上端（Agg はセルの端を floor(端 + 0.5) に寄せる）。clip_px は 下端 <= c < 上端
-  * 色の番号 = trunc((v - vmin) / (vmax - vmin) * 256) を 0..255 に切る。丸めは matplotlib が float32 の配列にする計算と
-    同じ（_Setup.index）。シェーダーには 256 個の境界の表を渡し、比べるだけにする（GPU の浮動小数の丸めに左右されない）
+  * 色の番号 = trunc((v - vmin) / (vmax - vmin) * N) を 0..N-1 に切る（N = lut_rgba の色の数）。丸めは matplotlib が
+    float32 の配列にする計算と同じ（_Setup.index）。シェーダーには N 個の境界の表を渡し、比べるだけにする（GPU の浮動小数の
+    丸めに左右されない）。GPU は float32 の非正規数を 0 とみなしてよいので、境界が非正規数に掛かる範囲は FieldCompositor が断る
   * NaN と ±inf は bad_rgba
-  * 重ね合わせは Agg と同じ 8 bit の整数の式（乗算済みでないアルファ）
+  * 重ね合わせは Agg と同じ 8 bit の整数の式（乗算済みでないアルファ）。chrome は 1 枚の層なので、半透明のものどうしが
+    重なる画素は、Agg が 1 つずつ重ねたときと 1〜2 階調違うことがある
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ struct Params {
     clip: vec4<f32>,  // left, top, right, bottom
     bg: vec4<i32>,
     bad: vec4<i32>,
-    dims: vec4<i32>,  // ncols, nrows, flags (1: x reversed, 2: y reversed)
+    dims: vec4<i32>,  // ncols, nrows, flags (1: x reversed, 2: y reversed), number of colours
 };
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var field_tex: texture_2d<f32>;
@@ -55,8 +57,8 @@ fn finite(v: f32) -> bool {  // a bit test, which no fast-math shader compiler c
 
 fn colour_index(v: f32) -> i32 {  // the last k with edge[k] <= v: comparisons only, so every GPU agrees with numpy
     var lo = 0;
-    var hi = 255;
-    for (var i = 0; i < 8; i++) {
+    var hi = P.dims.w - 1;
+    while (lo < hi) {  // hi - lo shrinks every step
         let mid = (lo + hi + 1) / 2;
         if (textureLoad(edge_tex, vec2<i32>(mid, 0), 0).r <= v) { lo = mid; } else { hi = mid - 1; }
     }
@@ -108,8 +110,9 @@ class _Setup:
         self.extent, self.clip = np.array(extent_px, float), np.array(clip_px, float)
         if self.W < 1 or self.H < 1 or self.chrome.shape != (self.H, self.W, 4):
             raise ValueError(f"chrome_rgba の形は (height, width, 4) です（{self.chrome.shape}）")
-        if self.lut.shape != (256, 4):
-            raise ValueError("lut_rgba の形は (256, 4) です")
+        if self.lut.ndim != 2 or self.lut.shape[1] != 4 or len(self.lut) < 1:
+            raise ValueError(f"lut_rgba の形は (色の数, 4) です（{self.lut.shape}）")
+        self.n = len(self.lut)
         if not (np.isfinite([vmin, vmax]).all() and vmin < vmax):
             raise ValueError(f"色の範囲は有限で vmin < vmax でなければなりません（vmin={vmin}, vmax={vmax}）")
         if (
@@ -126,23 +129,24 @@ class _Setup:
         self.shape = None
 
     def index(self, v):
-        """float32 の値の色の番号 0..255、有限でない値は 256。numpy 2 以降で matplotlib の Normalize と Colormap が
+        """float32 の値の色の番号 0..N-1、有限でない値は N。numpy 2 以降で matplotlib の Normalize と Colormap が
         float32 の配列にする計算と同じ（各段の中は float64、段の後は float32）."""
         with np.errstate(all="ignore"):
             t = (v.astype(np.float64) - self.vmin).astype(F)
             t = (t.astype(np.float64) / (self.vmax - self.vmin)).astype(F)
-            t = np.fmin(np.fmax(t * F(256), 0), 255)  # 範囲の外は端の色
-            return np.where(np.isfinite(v), t, 256).astype(np.intp)
+            t = np.fmin(np.fmax(t * F(self.n), 0), self.n - 1)  # 範囲の外は端の色
+            return np.where(np.isfinite(v), t, self.n).astype(np.intp)
 
     def edges(self):
-        """(256,) float32。edges[k] = 色の番号が k 以上になる最小の値、edges[0] = -inf。有限の v の番号は edges[k] <= v となる
+        """(N,) float32。edges[k] = 色の番号が k 以上になる最小の値、edges[0] = -inf。有限の v の番号は edges[k] <= v となる
         最後の k。float32 の全部の値を大きさの順に並べた上で、二分法で探す."""
 
         def to_float(o):  # o: float32 の全部の値を大きさの順に並べたときの位置
             return np.where(o >= 0, o, -(2**31) - o).astype(np.int32).view(F)
 
-        k = np.arange(1, 256)
-        lo, hi = np.full(255, -0x7F7FFFFF, np.int64), np.full(255, 0x7F7FFFFF, np.int64)  # ∓ float32 の最大
+        k = np.arange(1, self.n)
+        hi = np.full(self.n - 1, 0x7F7FFFFF, np.int64)  # ± float32 の最大
+        lo = -hi
         for _ in range(34):
             mid = (lo + hi) // 2
             reached = self.index(to_float(mid)) >= k
@@ -161,7 +165,7 @@ class _Setup:
         u[0:4] = min(left, right), min(top, bottom), nx / abs(right - left), ny / abs(bottom - top)
         u[4:8] = self.clip
         flags = int(left > right) | int(top > bottom) << 1
-        u[8:20].view(np.int32)[:11] = *self.bg, 255, *self.bad, nx, ny, flags
+        u[8:20].view(np.int32)[:] = *self.bg, 255, *self.bad, nx, ny, flags, self.n
         return u
 
 
@@ -194,8 +198,8 @@ class NumpyCompositor:
         self._static = np.full((s.H, s.W, 4), 255, np.uint8)  # 背景に chrome を重ねたもの: 場の外のフレーム
         for y in range(0, s.H, 128):  # 帯に分けて、整数の一時配列を小さく保つ
             self._static[y : y + 128, :, :3] = over(s.bg, s.chrome[y : y + 128])
-        self._under = over(s.bg, np.concatenate([s.lut, s.bad[None]]))  # (257, 3) 番号ごとの色。256 = bad
-        self._under32 = np.concatenate([self._under, np.full((257, 1), 255, np.uint8)], axis=1).view(np.uint32)[:, 0]
+        self._under = over(s.bg, np.concatenate([s.lut, s.bad[None]]))  # (N + 1, 3) 番号ごとの色。N = bad
+        self._under32 = np.insert(self._under, 3, 255, axis=1).view(np.uint32)[:, 0]
         self._geom = None
 
     def render(self, field, out=None):
@@ -245,25 +249,32 @@ class FieldCompositor:
 
     chrome_rgba は (H, W, 4) uint8（乗算済みでないアルファ）で、場の上に重ねる。場の無い所は background_rgb（0..255）。
     extent_px = (left, top, right, bottom) はセルの外側の端で、列 0 が left、行 0 が top にある（left > right なら
-    左右が、top > bottom なら上下が逆）。clip_px は軸の矩形。lut_rgba は (256, 4) uint8、有限でない値は bad_rgba。
+    左右が、top > bottom なら上下が逆）。clip_px は軸の矩形。lut_rgba は (N, 4) uint8（N 色）、有限でない値は bad_rgba。
 
-    GPU の資源は 1 回だけ作って使い回す。render() の途中で GPU が失敗したら（device を失った、メモリ不足）、
-    RuntimeWarning を出して、そのフレームから後は NumpyCompositor で描く。属性 adapter はどこで描いているか。
+    GPU の資源は 1 回だけ作って使い回す。render() の途中で GPU が失敗したら（device を失った、メモリ不足）、または場が
+    テクスチャの上限を超えたら、RuntimeWarning を出して、そのフレームから後は NumpyCompositor で描く。属性 adapter は
+    どこで描いているか。色の境界が float32 の非正規数に掛かる範囲（|vmin|, |vmax| がおよそ 1e-30 未満）は ValueError で断る。
     """
 
     def __init__(self, width, height, **kwargs):
         s = self._s = _Setup(width, height, **kwargs)
         self._fallback = None
+        edges = s.edges()
+        if np.abs(edges[1:]).min(initial=np.inf) < np.finfo(F).tiny:  # GPU は非正規数を 0 とみなしてよい（WGSL）
+            raise ValueError(
+                f"色の範囲 [{s.vmin:g}, {s.vmax:g}] は色の境界が float32 の非正規数に掛かるので、GPU では numpy と同じ色に"
+                "なりません（NumpyCompositor を使うか、値の単位を変える）"
+            )
         wgpu, self.adapter, dev = _gpu()
         if dev is None:
             raise RuntimeError(f"{self.adapter}（GPU で描くには labkit[gpu] の wgpu と GPU が要ります）")
         self._wgpu, self._dev, self._limit = wgpu, dev, dev.limits["max-texture-dimension-2d"]
-        if max(s.W, s.H) > self._limit:
-            raise ValueError(f"出力 {s.W}x{s.H} が GPU のテクスチャの上限 {self._limit} を超えています")
+        if max(s.W, s.H, s.n) > self._limit:
+            raise ValueError(f"出力 {s.W}x{s.H}（色 {s.n}）が GPU のテクスチャの上限 {self._limit} を超えています")
         tu, bu, frag = wgpu.TextureUsage, wgpu.BufferUsage, wgpu.ShaderStage.FRAGMENT
         self._static = [
-            self._texture(256, 1, "r32float", s.edges()),
-            self._texture(256, 1, "rgba8uint", s.lut),
+            self._texture(s.n, 1, "r32float", edges),
+            self._texture(s.n, 1, "rgba8uint", s.lut),
             self._texture(s.W, s.H, "rgba8uint", s.chrome),
         ]
         self._target = dev.create_texture(
@@ -316,23 +327,28 @@ class FieldCompositor:
         field = np.ascontiguousarray(field, dtype=F)
         if out is not None and (out.shape != (s.H, s.W, 4) or out.dtype != np.uint8):
             raise ValueError(f"out must be a uint8 array of shape {(s.H, s.W, 4)}")
-        if self._field is None or field.shape != s.shape:
-            ny, nx = field.shape if field.ndim == 2 else (0, 0)
-            if max(nx, ny) > self._limit:
-                raise ValueError(f"場 {nx}x{ny} が GPU のテクスチャの上限 {self._limit} を超えています")
-            dev.queue.write_buffer(self._ubuf, 0, s.uniforms(field.shape))  # raises if the shape changed
-            self._field = self._texture(nx, ny, "r32float")
-            self._bind = dev.create_bind_group(
-                layout=self._layout,
-                entries=[
-                    {"binding": 0, "resource": {"buffer": self._ubuf, "offset": 0, "size": 80}},
-                    *(
-                        {"binding": i + 1, "resource": t.create_view()}
-                        for i, t in enumerate([self._field, *self._static])
-                    ),
-                ],
-            )
+        new = self._field is None or field.shape != s.shape
+        if new:
+            u = s.uniforms(
+                field.shape
+            )  # 2 次元でない・形が途中で変わったら例外（呼んだ側の誤りなので numpy に替えない）
+            ny, nx = field.shape
+            if max(nx, ny) > self._limit:  # テクスチャに入らない場は、GPU が無い機械と同じく numpy で描く
+                return self._cpu(field, out, f"場 {nx}x{ny} が GPU のテクスチャの上限 {self._limit} を超える")
         try:
+            if new:
+                dev.queue.write_buffer(self._ubuf, 0, u)
+                self._field = self._texture(nx, ny, "r32float")
+                self._bind = dev.create_bind_group(
+                    layout=self._layout,
+                    entries=[
+                        {"binding": 0, "resource": {"buffer": self._ubuf, "offset": 0, "size": 80}},
+                        *(
+                            {"binding": i + 1, "resource": t.create_view()}
+                            for i, t in enumerate([self._field, *self._static])
+                        ),
+                    ],
+                )
             self._write(self._field, field, field.shape[1], field.shape[0])
             enc = dev.create_command_encoder()
             rp = enc.begin_render_pass(
@@ -362,8 +378,12 @@ class FieldCompositor:
                 self._readback.unmap()
         except Exception as exc:  # device を失った・メモリ不足など: 残りのフレームは CPU で描く
             _gpu.cache_clear()  # 次の FieldCompositor は device を作り直す
-            warnings.warn(f"GPU の描画に失敗したので numpy で続けます（{exc!r}）", RuntimeWarning, stacklevel=2)
-            self._fallback = NumpyCompositor(s.W, s.H, _setup=s)
-            self.adapter = self._fallback.adapter
-            return self._fallback.render(field, out)
+            return self._cpu(field, out, f"GPU の描画に失敗した（{exc!r}）")
         return out
+
+    def _cpu(self, field, out, why):
+        """このフレームから後は NumpyCompositor で描く（同じ画素になる）."""
+        warnings.warn(f"{why}ので numpy で続けます", RuntimeWarning, stacklevel=3)
+        self._fallback = NumpyCompositor(self._s.W, self._s.H, _setup=self._s)
+        self.adapter = self._fallback.adapter
+        return self._fallback.render(field, out)

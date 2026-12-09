@@ -32,6 +32,16 @@ def test_devlog_is_created_and_only_the_auto_block_is_rewritten(git_project):
     (git_project / "notes.md").write_text("メモ\n", encoding="utf-8", newline="\n")
     text = update(git_project, "2026-12-09").read_text(encoding="utf-8")
     assert "notes.md、src/ 13 件" in text and sum(x.startswith("- 未コミット") for x in text.splitlines()) == 1
+    for i in range(200):  # まとめても多ければ、件数の多い順に 10 個と「ほか N 件」
+        (git_project / f"top{i:03d}.txt").write_text("x\n", encoding="utf-8", newline="\n")
+    line = next(
+        x for x in update(git_project, "2026-12-09").read_text(encoding="utf-8").splitlines() if "未コミット" in x
+    )
+    assert (
+        line.startswith("- 未コミット 215 件: src/ 13 件、")
+        and line.endswith("、ほか 193 件")
+        and line.count("、") == 10
+    )
 
 
 def test_devlog_dir_from_lab_toml_and_cli(git_project, capsys):

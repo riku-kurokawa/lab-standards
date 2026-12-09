@@ -46,14 +46,23 @@ def find_ffmpeg() -> str:
 
 
 @functools.cache
-def nvenc_works(exe: str, width: int, height: int, fps) -> bool:
-    """この大きさの 2 フレームを h264_nvenc で試しに圧縮し、ffmpeg が成功したときだけ True（同じ引数では 1 回だけ試す）."""
+def _nvenc_error(exe: str, width: int, height: int, fps) -> str:
+    """この大きさの 2 フレームを h264_nvenc で試しに圧縮する。通れば ""、だめなら理由（ffmpeg の最初の行）."""
     cmd = [exe, *_QUIET, "-f", "lavfi", "-i", f"color=c=gray:s={width}x{height}:r={fps}", "-frames:v", "2"]
     cmd += [*_COLOR, *ENCODER_ARGS["h264_nvenc"], "-f", "null", "-"]
     try:
-        return subprocess.run(cmd, capture_output=True, timeout=120).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+        r = subprocess.run(cmd, capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return repr(exc)
+    if r.returncode == 0:
+        return ""
+    lines = r.stderr.decode(errors="replace").strip().splitlines()
+    return lines[0] if lines else f"終了コード {r.returncode}"  # 最後の行は「何も書けなかった」だけ
+
+
+def nvenc_works(exe: str, width: int, height: int, fps) -> bool:
+    """この大きさの 2 フレームを h264_nvenc で試しに圧縮し、ffmpeg が成功したときだけ True（同じ引数では 1 回だけ試す）."""
+    return not _nvenc_error(exe, width, height, fps)
 
 
 class VideoWriter:
@@ -66,8 +75,8 @@ class VideoWriter:
     def __init__(self, path, width, height, fps, *, encoder="libx264"):
         self.width, self.height = int(width), int(height)
         exe = find_ffmpeg()
-        if encoder == "h264_nvenc" and not nvenc_works(exe, self.width, self.height, fps):
-            print("[animate] h264_nvenc がこの機械で使えないので libx264 で圧縮します", file=sys.stderr)
+        if encoder == "h264_nvenc" and (why := _nvenc_error(exe, self.width, self.height, fps)):
+            print(f"[animate] h264_nvenc が使えないので libx264 で圧縮します（{why}）", file=sys.stderr)
             encoder = "libx264"
         self.encoder = encoder
         self._log = tempfile.TemporaryFile()  # パイプでなくファイル: ffmpeg が stderr で詰まらない
@@ -108,5 +117,8 @@ class VideoWriter:
     def __enter__(self):
         return self
 
-    def __exit__(self, *exc):
-        self.close()
+    def __exit__(self, exc_type, *_):
+        if exc_type is None:
+            self.close()
+        elif self._proc is not None:  # 途中で止まった: ffmpeg を待つだけにして、元の例外（Ctrl+C を含む）を隠さない
+            self._finish()

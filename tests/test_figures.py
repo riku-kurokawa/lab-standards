@@ -132,6 +132,7 @@ def test_mistakes_are_named(data):
         ('template = "heatmap"\n[data]\nfile = "field.h5"\n', r"\[data\] に \['z'\]"),
         ('template = "heatmap"\nstyle = "poster"\n[data]\nfile = "field.h5"\nz = "u"\n', r"style"),
         ('template = "heatmap"\ncolour = 1\n[data]\nfile = "field.h5"\nz = "u"\n', r"未知のキー"),
+        ('template = "heatmap"\nclim = "shared"\n[data]\nfile = "field.h5"\nz = "u"\n', 'panels の "shared"'),
     ):
         spec = put(data / "figspecs" / "typo.toml", text)
         with pytest.raises(ValueError, match=pat):
@@ -231,7 +232,7 @@ def wave(project):
     return project, x, y, p
 
 
-def test_animation_is_written_with_one_colour_scale_for_all_frames(wave):
+def test_animation_is_written_with_one_colour_scale_for_all_frames(wave, monkeypatch):
     """[animate]: 型が描いた図を枠にして、面だけをフレームごとに塗った mp4 と、最初のフレームの png ができる."""
     imageio_ffmpeg = pytest.importorskip("imageio_ffmpeg")
     project, _, _, p = wave
@@ -247,6 +248,7 @@ def test_animation_is_written_with_one_colour_scale_for_all_frames(wave):
     lim = float(np.nanmax(np.abs(p)))
     assert m["spec"]["options"]["clim"] == [-lim, lim]  # 色の範囲は全フレームで共通（figmeta に残る）
     assert imageio_ffmpeg.count_frames_and_secs(str(mp4))[0] == 6
+    h5(project / "data" / "processed" / "empty.h5", {"p": np.zeros((0, 24, 16))})
     for text, pat in (
         (
             'template = "timeseries"\n[data]\nfile = "data/processed/wave.h5"\nx = "t"\ny = "t"\n[animate]\n',
@@ -255,10 +257,47 @@ def test_animation_is_written_with_one_colour_scale_for_all_frames(wave):
         (WAVE + "[animate]\nspeed = 2\n", "speed"),
         (WAVE + '[animate]\nt = "x"\n', "フレームの数"),
         ('template = "heatmap"\n[data]\nfile = "data/processed/wave.h5"\nz = "x"\n[animate]\n', "3 次元"),
+        ('template = "heatmap"\n[data]\nfile = "data/processed/empty.h5"\nz = "p"\n[animate]\n', "が空です"),
         (WAVE + '[animate]\nencoder = "gif"\n', "encoder"),
+        (WAVE.replace('z = "p"', 'z = "pp"') + "[animate]\n", r"bad\.toml: 'pp（ある名前"),
+        (WAVE + '[animate]\nt = "tt"\n', r"'tt（ある名前"),
+        (WAVE + '[animate]\nt = "t"\nlabel = "t = {t:.1f} ms"\n', "入れられません"),
+        (WAVE + '[animate]\nlabel = "t = %.1f ms"\n', r"値の入る \{\}"),
+        (WAVE + "[animate]\naxis = 3\n", r"\[animate\] axis"),
+        (WAVE + "[animate]\nfps = 0\n", r"\[animate\] fps"),
+        (WAVE + "[animate]\nwidth = 100\n", r"\[animate\] width"),
+        (WAVE.replace("[data]", "animate = true\n[data]"), r"\[animate\] は表"),
+        (WAVE + "[options]\nlogy = true\n[animate]\nwidth = 640\n", "対数の軸"),
     ):
         with pytest.raises(ValueError, match=pat):
             render(put(project / "figspecs" / "bad.toml", text))
+    figs = project / "figures"
+    assert not list(figs.glob(".*"))  # 断っても、書きかけ（.<name>.tmp-…）は残らない
+
+    # 再生中で動画を置き換えられなければ、そう伝えて、3 つとも前のまま
+    import labkit._util as util
+
+    before = {p.name: p.read_bytes() for p in figs.glob("wave*")}
+    real = util.os.replace
+
+    def locked(src, dst):
+        if str(dst).endswith(".mp4"):
+            raise PermissionError(13, "locked", str(dst))
+        return real(src, dst)
+
+    with monkeypatch.context() as m, pytest.raises(OSError, match=r"wave\.mp4 を置き換えられません"):
+        m.setattr(util.os, "replace", locked)
+        render(spec)
+    assert {p.name: p.read_bytes() for p in figs.glob("wave*")} == before and not list(figs.glob(".*"))
+
+    # 止め絵と動画を切り替えると、labkit が作った前の種類の出力は消える。手で置いた動画は消さない
+    h5(project / "data" / "processed" / "frame0.h5", {"p": p[0], "x": wave[1], "y": wave[2]})
+    put(spec, WAVE.replace("wave.h5", "frame0.h5"))
+    render(spec)
+    assert sorted(f.name for f in figs.glob("wave*")) == ["wave.figmeta.json", "wave.pdf", "wave.png"]
+    (figs / "wave.mp4").write_bytes(b"made by hand")
+    render(spec)
+    assert (figs / "wave.mp4").read_bytes() == b"made by hand"
 
 
 def test_animation_label_changes_per_frame_and_png_is_the_first_frame(wave, monkeypatch):
@@ -281,6 +320,50 @@ def test_animation_label_changes_per_frame_and_png_is_the_first_frame(wave, monk
     changed = (seen[0] != seen[2]).any(axis=2)  # 面は動かないので、違うのは文字だけ
     rows, cols = np.nonzero(changed)
     assert changed.any() and rows.max() < 0.2 * changed.shape[0] and cols.min() > 0.5 * changed.shape[1]
+    # 文字の場所は字数でなく描いた幅で取る: "-0.5" と同じ字数の "1000" も欠けない
+    last = []
+    for t in ([-0.5, 1000.0], [1000.0, 1000.0]):
+        seen.clear()
+        h5(project / "data" / "processed" / "two.h5", {"p": np.repeat(p[:1], 2, axis=0), "x": x, "y": y, "t": t})
+        render(put(project / "figspecs" / "two.toml", WAVE.replace("wave.h5", "two.h5") + '[animate]\nt = "t"\n'))
+        last.append(seen[1])
+    assert np.array_equal(*last)
+
+
+def test_animation_label_defaults_and_mistakes():
+    """label を省くと t の値そのまま（違う値は違う文字）。書式に入れられないときは figspec と label を名指しする."""
+    from labkit.figures.animate import _labels
+
+    assert _labels(None, np.array([1_000_000, 2_000_001]), "w") == ["1000000", "2000001"]  # 整数はそのまま
+    assert _labels(None, np.array([0.1, 0.25]), "w") == ["0.1", "0.25"]
+    assert len(set(_labels(None, 1000 + np.array([1e-4, 2e-4]), "w"))) == 2  # 6 桁で同じになるなら桁を増やす
+    assert _labels(None, np.array([b"step 1", b"step 2"]), "w") == ["step 1", "step 2"]  # HDF5 の文字列は bytes
+    assert _labels("{} 回目", np.array([b"a"]), "w") == ["a 回目"]
+    for fmt, pat in (
+        ("t = %.1f", r"値の入る \{\}"),
+        ("{t:.1f}", "入れられません"),
+        ("{:d}", "入れられません"),
+        ("{} {}", "入れ"),
+    ):
+        with pytest.raises(ValueError, match=rf"w: \[animate\] label .*{pat}"):
+            _labels(fmt, np.array([0.5]), "w")
+
+
+def test_animation_label_is_in_the_layout_check(wave):
+    """フレームごとの文字が題に重なると、止め絵と同じく図の体裁の検査が知らせる（overlap = "error" なら作らない）."""
+    pytest.importorskip("imageio_ffmpeg")
+    project = wave[0]
+    text = WAVE.replace("[labels]\n", '[labels]\ntitle = "Sound pressure field at 40 kHz"\n')
+    spec = put(project / "figspecs" / "t.toml", text + '[animate]\nwidth = 640\nt = "t"\nlabel = "t = {:.2f} ms"\n')
+    render(spec)
+    issues = meta(project / "figures" / "t.figmeta.json")["layout_issues"]
+    assert any("文字が重なっている" in s and "ms" in s for s in issues), issues
+    with open(project / "lab.toml", "a", encoding="utf-8", newline="\n") as f:
+        f.write('[fig]\noverlap = "error"\n')
+    (project / "figures" / "t.mp4").unlink()
+    with pytest.raises(ValueError, match="重なっている"):
+        render(spec)
+    assert not (project / "figures" / "t.mp4").exists()
 
 
 def test_animation_frames_are_the_pixels_matplotlib_would_draw(wave):
@@ -300,17 +383,73 @@ def test_animation_frames_are_the_pixels_matplotlib_would_draw(wave):
     canvas.draw()
     fig.set_layout_engine("none")
     args = animate.chrome_from_figure(fig, mesh)
+    n, vmin, vmax = len(args["lut_rgba"]), args["vmin"], args["vmax"]
+    args.update(vmin=0.0, vmax=float(n))  # animate.write と同じ渡し方: 色の番号は colour_numbers が決める
+    alpha = args["chrome_rgba"][..., 3]
     cpu = gpufield.NumpyCompositor(**args)
     gpu = gpufield.FieldCompositor(**args) if gpufield.available() else None
     for k in (0, 2, 5):
-        field = np.ascontiguousarray(p[k].T, dtype=np.float32)
+        field = animate.colour_numbers(p[k].T, vmin, vmax, n)
         mesh.set_array(p[k].T)
         canvas.draw()
         want, got = np.asarray(canvas.buffer_rgba()).astype(int), cpu.render(field)
-        assert (np.abs(got.astype(int) - want).max(axis=2) > 2).mean() < 1e-3  # 文字の縁の丸めを除いて同じ
+        diff = np.abs(got.astype(int) - want).max(axis=2)
+        assert diff[(alpha == 0) | (alpha == 255)].max() == 0  # 面だけの画素と、枠が隠す画素は完全に同じ
+        assert diff.max() <= 2  # 半透明の枠どうしが面の上で重なる画素（軸の角など）だけ 1〜2 ずれてよい
         if gpu is not None:
             assert np.array_equal(gpu.render(field), got)
     plt.close(fig)
+
+
+def test_animation_colour_numbers_follow_matplotlib_for_every_dtype(wave):
+    """色の番号は matplotlib と同じ型・同じ段で決める: 大きな下駄の上の小さな変化（float64）も潰れない."""
+    from matplotlib.colors import ListedColormap, Normalize
+
+    from labkit.figures import animate
+
+    p0 = wave[3][0]
+    lut = np.zeros((256, 4))
+    lut[:, 0], lut[:, 3] = np.arange(256) / 255, 1  # 赤 = 色の番号
+    cmap = ListedColormap(lut)
+    for a, lo, hi in (
+        (101325 + 0.05 * p0, 101325 - 0.05, 101325 + 0.05),
+        (p0.astype(np.float16), -1.0, 1.0),
+        ((p0 * 1000).astype(np.int64), -800, 900),
+        (p0.astype(np.float32), -0.8, 0.9),
+    ):
+        got = np.clip(np.floor(animate.colour_numbers(a, lo, hi, 256)), 0, 255)
+        want = np.round(cmap(Normalize(lo, hi)(a))[..., 0] * 255)
+        assert np.array_equal(got, want), a.dtype
+    assert len(np.unique(animate.colour_numbers(101325 + 0.05 * p0, 101325 - 0.05, 101325 + 0.05, 256))) > 100
+
+
+def test_animation_refuses_what_it_cannot_draw_like_matplotlib():
+    """matplotlib と同じ画素にできないもの（不等間隔の格子・対数の軸・under の色）は名指しで断る。float32 で丸めた座標は通す."""
+    import matplotlib as mpl
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    from labkit.figures import animate
+
+    def chrome(x, cmap="viridis", yscale="linear"):
+        fig, ax = plt.subplots(figsize=(19.2, 10.8), dpi=100)
+        y = np.linspace(0, 30, 16)
+        mesh = ax.pcolormesh(x, y, np.zeros((16, len(x))), shading="auto", cmap=cmap, vmin=0, vmax=1)
+        ax.set_yscale(yscale)
+        FigureCanvasAgg(fig).draw()
+        try:
+            return animate.chrome_from_figure(fig, mesh)
+        finally:
+            plt.close(fig)
+
+    assert chrome((1000 + 0.1 * np.arange(24)).astype(np.float32))["width"] == 1920
+    for kw, pat in (
+        ({"x": np.geomspace(1, 100, 24)}, "等間隔ではありません"),
+        ({"x": np.arange(24.0), "yscale": "log"}, "対数の軸"),
+        ({"x": np.arange(24.0), "cmap": mpl.colormaps["viridis"].with_extremes(under="m")}, "under の色"),
+    ):
+        with pytest.raises(ValueError, match=pat):
+            chrome(**kw)
 
 
 def test_animation_colour_bins_match_matplotlib_on_the_edges():
@@ -319,28 +458,71 @@ def test_animation_colour_bins_match_matplotlib_on_the_edges():
 
     from labkit.figures import gpufield
 
-    lut = np.zeros((256, 4), np.uint8)
-    lut[:, 0], lut[:, 3] = np.arange(256), 255  # 赤 = 色の番号
-    cmap = ListedColormap(lut / 255)
-    cmap.set_bad((0, 1, 0, 1))
-    for vmin, vmax in ((-1.0, 1.0), (-0.8, 1.2), (-1 / 3, 2 / 3), (1000.1, 1000.9)):
-        edges = (vmin + (vmax - vmin) * np.arange(257) / 256).astype(np.float32)
-        below, above = np.nextafter(edges, np.float32(-np.inf)), np.nextafter(edges, np.float32(np.inf))
-        v = np.concatenate([edges, below, above, np.float32([np.nan])])
-        want = np.floor(cmap(Normalize(vmin, vmax)(np.ma.masked_invalid(v))) * 255 + 0.5).astype(np.uint8)
-        args = dict(
-            width=v.size,
-            height=1,
-            chrome_rgba=np.zeros((1, v.size, 4), np.uint8),
-            background_rgb=(0, 0, 0),
-            extent_px=(0, 0, v.size, 1),
-            clip_px=(0, 0, v.size, 1),
-            lut_rgba=lut,
-            bad_rgba=(0, 255, 0, 255),
-            vmin=vmin,
-            vmax=vmax,
-        )
-        got = gpufield.NumpyCompositor(**args).render(v[None, :])[0]
-        assert np.array_equal(got, want), (vmin, vmax)
-        if gpufield.available():
-            assert np.array_equal(gpufield.FieldCompositor(**args).render(v[None, :])[0], got), (vmin, vmax)
+    for n in (256, 10, 510):  # 256 色でないカラーマップ（tab10・twilight）も
+        lut = np.zeros((n, 4), np.uint8)
+        lut[:, 0], lut[:, 1], lut[:, 3] = np.arange(n) % 256, np.arange(n) // 256, 255  # 赤と緑 = 色の番号
+        cmap = ListedColormap(lut / 255).with_extremes(bad=(0, 0, 1, 1))
+        for vmin, vmax in ((-1.0, 1.0), (-0.8, 1.2), (-1 / 3, 2 / 3), (1000.1, 1000.9)):
+            edges = (vmin + (vmax - vmin) * np.arange(n + 1) / n).astype(np.float32)
+            below, above = np.nextafter(edges, np.float32(-np.inf)), np.nextafter(edges, np.float32(np.inf))
+            v = np.concatenate([edges, below, above, np.float32([np.nan])])
+            want = np.floor(cmap(Normalize(vmin, vmax)(np.ma.masked_invalid(v))) * 255 + 0.5).astype(np.uint8)
+            args = dict(
+                width=v.size,
+                height=1,
+                chrome_rgba=np.zeros((1, v.size, 4), np.uint8),
+                background_rgb=(0, 0, 0),
+                extent_px=(0, 0, v.size, 1),
+                clip_px=(0, 0, v.size, 1),
+                lut_rgba=lut,
+                bad_rgba=(0, 0, 255, 255),
+                vmin=vmin,
+                vmax=vmax,
+            )
+            got = gpufield.NumpyCompositor(**args).render(v[None, :])[0]
+            assert np.array_equal(got, want), (n, vmin, vmax)
+            if gpufield.available():
+                assert np.array_equal(gpufield.FieldCompositor(**args).render(v[None, :])[0], got), (n, vmin, vmax)
+    with pytest.raises(ValueError, match="非正規数"):  # GPU は非正規数を 0 とみなしてよい: 境界が掛かる範囲は断る
+        gpufield.FieldCompositor(**{**args, "vmin": -1e-39, "vmax": 1e-39})
+    if gpufield.available():  # 場がテクスチャに入らなければ、知らせて numpy で描く（同じ画素）
+        comp = gpufield.FieldCompositor(**args)
+        comp._limit = 4
+        with pytest.warns(RuntimeWarning, match="上限"):
+            assert np.array_equal(comp.render(v[None, :])[0], got)
+        assert comp.adapter == "numpy (CPU)"
+
+
+def test_video_writer_does_not_hide_the_error_that_stopped_it(tmp_path):
+    """with の中で止まったら（Ctrl+C など）、その例外のまま上がる。ffmpeg が失敗しただけなら、そう伝える."""
+    pytest.importorskip("imageio_ffmpeg")
+    from labkit.figures.video import VideoWriter
+
+    frame = np.zeros((48, 64, 4), np.uint8)
+    with pytest.raises(KeyboardInterrupt), VideoWriter(tmp_path / "a.mp4", 64, 48, 10) as vw:
+        vw.write(frame)
+        vw._proc.kill()  # Ctrl+C は ffmpeg も止める
+        raise KeyboardInterrupt
+    with pytest.raises(OSError, match="失敗しました"), VideoWriter(tmp_path / "b.mp4", 64, 48, 10) as vw:
+        vw.write(frame)
+        vw._proc.kill()
+
+
+def test_locked_still_figure_is_named_and_leaves_no_temp_file(data, monkeypatch):
+    """出力を開いているプログラムがあって置き換えられないときは、そう伝え、書きかけ（.<name>.tmp-…）を残さない."""
+    import labkit._util as util
+
+    spec = put(data / "figspecs" / "hm.toml", 'template = "heatmap"\n' + SPECS["heatmap"])
+    out = render(spec, run_id="r1")[0].parent
+    fm = (out / "hm.figmeta.json").read_bytes()
+    real = util.os.replace
+
+    def locked(src, dst):
+        if str(dst).endswith(".png"):
+            raise PermissionError(13, "locked", str(dst))
+        return real(src, dst)
+
+    monkeypatch.setattr(util.os, "replace", locked)
+    with pytest.raises(OSError, match=r"hm\.png を置き換えられません"):
+        render(spec, run_id="r1")
+    assert not list(out.glob(".*")) and (out / "hm.figmeta.json").read_bytes() == fm

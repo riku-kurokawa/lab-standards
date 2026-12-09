@@ -45,6 +45,16 @@ def tmp_sibling(path: Path) -> Path:
     return path.with_name(f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(3)}")
 
 
+def replace_file(src: Path, dst: Path) -> None:
+    """書き終えた src を dst に置く。Windows では dst を開いているプログラムがあると置けないので、そう伝える."""
+    try:
+        os.replace(src, dst)
+    except PermissionError as e:
+        raise OSError(
+            f"{dst} を置き換えられません。開いているプログラム（PDF の表示・動画の再生など）があれば閉じて、もう一度"
+        ) from e
+
+
 def write_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = tmp_sibling(path)

@@ -14,12 +14,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import sys
 from pathlib import Path
 
-from labkit._util import git_info, labkit_source, now_iso, rel_or_abs, sha256_file, write_json_atomic
+from labkit._util import (
+    git_info,
+    labkit_source,
+    now_iso,
+    rel_or_abs,
+    replace_file,
+    sha256_file,
+    tmp_sibling,
+    write_json_atomic,
+)
 from labkit._version import __version__
 from labkit.config import find_root, load_lab, read_toml
 from labkit.figures import templates as _templates  # noqa: F401  型を登録する
@@ -92,8 +102,8 @@ def load_spec(path: str | Path) -> dict:
             _validate(p, f"{path} panel[{i}]")
     if spec.get("share", "x") not in SHARE:
         raise ValueError(f"{path}: share は {sorted(SHARE)} のいずれか")
-    if "clim" in spec and spec["clim"] != "shared":
-        raise ValueError(f'{path}: clim は "shared" だけ（各パネルの範囲は options.clim = [下, 上]）')
+    if "clim" in spec and (spec["clim"] != "shared" or spec["template"] != PANELS):
+        raise ValueError(f'{path}: clim は panels の "shared" だけ（範囲を決めるなら options.clim = [下, 上]）')
     spec.setdefault("name", Path(path).stem)
     for part in spec["panel"] if spec["template"] == PANELS else [spec]:
         part["options"] = {**copy.deepcopy(REGISTRY[part["template"]].defaults), **part.get("options", {})}
@@ -148,6 +158,7 @@ def render(
 
     [data] の file は、data_dir（--data。--run なら runs/<run_id>/）からの相対パス。どちらも無ければプロジェクトのルートから。
     "data:processed/x.parquet" は data/ の中。出力先は out_dir → runs/<run_id>/figures → <ルート>/figures。
+    同じ名前の図を止め絵と動画で切り替えると、前の種類の出力（labkit が作った pdf か mp4）は消す。
     """
     from labkit.figures import layout, style
     from labkit.paths import datapath
@@ -222,6 +233,8 @@ def render(
         plt.close(fig)
         raise
     name = spec["name"]
+    if frames is not None:  # フレームごとの文字（時刻）も体裁の検査に入れる（題との重なり）
+        animate.add_label(parts[0][1], frames)
     issues = layout.problems(fig, style.fonts(kind)["min"])
     if issues:
         msg = f"{spec_path}: 図の体裁の問題 {len(issues)} 件:\n  " + "\n  ".join(issues)
@@ -237,15 +250,35 @@ def render(
             paths, anim = animate.write(fig, parts[0][1], frames, out, name)
         else:
             for ext in ("pdf", "png"):
-                p = out / f"{name}.{ext}"
-                tmp = out / f".{name}.tmp.{ext}"
-                fig.savefig(tmp, format=ext, metadata={"Creator": f"labkit {__version__}"} if ext == "pdf" else None)
-                tmp.replace(p)
+                p, tmp = out / f"{name}.{ext}", Path(f"{tmp_sibling(out / name)}.{ext}")
+                try:
+                    fig.savefig(
+                        tmp, format=ext, metadata={"Creator": f"labkit {__version__}"} if ext == "pdf" else None
+                    )
+                    replace_file(tmp, p)
+                finally:
+                    with contextlib.suppress(OSError):  # 置き換えられなかったら書きかけを残さない
+                        tmp.unlink(missing_ok=True)
                 paths.append(p)
     finally:
         plt.close(fig)
+    meta = out / f"{name}.figmeta.json"
+    try:  # 止め絵と動画を切り替えたら、前の figmeta が記す前の種類の出力（labkit が作った pdf か mp4）を消す
+        was_anim = "animate" in json.loads(meta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        was_anim = None
+    stale = out / f"{name}.{'pdf' if anim else 'mp4'}"
+    if was_anim is not None and was_anim != bool(anim) and stale.exists():
+        try:
+            stale.unlink()
+            print(f"{spec_path}: 前の {stale.name} を消しました（止め絵と動画を切り替えたため）", file=sys.stderr)
+        except OSError:  # 開いているプログラムがある: 新しい図と figmeta はそのまま残す
+            print(
+                f"{spec_path}: 前の {stale.name} を消せませんでした（開いているプログラムを閉じて、手で消す）",
+                file=sys.stderr,
+            )
     write_json_atomic(
-        out / f"{name}.figmeta.json",
+        meta,
         {
             "template": spec["template"],
             "spec_file": rel_or_abs(Path(spec_path), root),
