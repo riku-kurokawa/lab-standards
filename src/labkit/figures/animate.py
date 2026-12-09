@@ -62,7 +62,7 @@ CHECKS = {  # [animate] の値: (正しいか, 何を書くか)。GPU や ffmpeg
     "fps": (lambda v: _number(v) and v > 0, "正の数"),
     "t": (lambda v: isinstance(v, str), "配列名（文字列）"),
     "label": (lambda v: isinstance(v, str), '書式の文字列（例: "t = {:.2f} ms"）'),
-    "encoder": (lambda v: v in ENCODER_ARGS, f"{sorted(ENCODER_ARGS)} のどれか"),
+    "encoder": (lambda v: isinstance(v, str) and v in ENCODER_ARGS, f"{sorted(ENCODER_ARGS)} のどれか"),
 }
 
 
@@ -94,10 +94,12 @@ def prepare(spec: dict, ctx: Context, where: str) -> tuple[Context, dict]:
     if z.size == 0:  # フレームが 0 枚か、面が空: 色の範囲も最初のフレームも作れない
         raise ValueError(f"{where}: [animate] の {d['z']} が空です（shape={z.shape}）")
     z = np.moveaxis(z, opts["axis"], 0)
-    diverging, given = bool(d.get("diverging")), "clim" in opt
+    diverging, given = bool(d.get("diverging")), bool(opt.get("clim"))  # 空の clim は、型と同じく書いていないとみなす
     if not given:  # 全フレームで同じ色の範囲（フレームごとに変えると、色が値を表さなくなる）
         opt["clim"] = color_range(z, diverging=diverging)
     c = opt["clim"]  # 型が描く範囲で調べる（heatmap の diverging は [-L, L]、L = clim の絶対値の最大）
+    if not (isinstance(c, list) and len(c) >= (1 if diverging else 2) and all(map(_number, c))):
+        raise ValueError(f"{where}: options.clim は有限の数の [下, 上] です（{c!r}）")
     lo, hi = (-max(map(abs, c)), max(map(abs, c))) if diverging else (c[0], c[1])
     if not (np.isfinite([lo, hi]).all() and lo < hi):
         why = (
@@ -133,13 +135,13 @@ def _labels(fmt: str | None, vals: np.ndarray, where: str) -> list[str]:
             return [str(v) for v in xs]
         for digits in range(6, 18):  # 17 桁なら float64 の違う値はいつも違う文字になる
             out = [f"{v:.{digits}g}" for v in xs]
-            if len(set(out)) >= len(set(xs)):
+            if len(set(out)) >= len(np.unique(vals)):  # np.unique は NaN を 1 つに数える
                 break
         return out
     try:
         fields = [f for _, f, _, _ in string.Formatter().parse(fmt) if f is not None]
         out = [fmt.format(v) for v in xs] if fields else []
-    except (ValueError, IndexError, KeyError, TypeError) as e:
+    except (ValueError, IndexError, KeyError, TypeError, AttributeError) as e:
         raise ValueError(
             f'{where}: [animate] label {fmt!r} に t の値（{xs[0]!r} など）を入れられません（{e}。例: "t = {{:.2f}} ms"）'
         ) from None
@@ -151,15 +153,15 @@ def _labels(fmt: str | None, vals: np.ndarray, where: str) -> list[str]:
 
 
 def add_label(ax, frames: dict) -> None:
-    """フレームごとの文字を、題の右側の位置（軸の右上）に題と同じ大きさで置く（いちばん長い文字で）.
+    """フレームごとの文字を、題の右側の位置（軸の右上）に題と同じ大きさで置く（いちばん幅の広い文字で）.
 
     render が図の体裁の検査（layout.problems）の前に呼ぶ: 題などとの重なりも検査に入る。余白（constrained layout）に
     入れるのは write が図を動画の大きさにしてから（検査の描画で配置を変えない）。
     """
     if frames["labels"]:
         # 題（ax.set_title(loc="right")）にはしない: 隠して描くと matplotlib が題の位置を動かしてしまう
-        frames["label"] = ax.annotate(
-            max(frames["labels"], key=len),
+        label = ax.annotate(
+            "",
             xy=(1, 1),
             xycoords="axes fraction",
             xytext=(0, mpl.rcParams["axes.titlepad"]),
@@ -168,7 +170,13 @@ def add_label(ax, frames: dict) -> None:
             va="baseline",
             fontsize=mpl.rcParams["axes.titlesize"],
         )
-        frames["label"].set_in_layout(False)
+        label.set_in_layout(False)
+        widths = {}
+        for s in dict.fromkeys(frames["labels"]):  # 字数でなく描いた幅で選ぶ（"1000" は "-0.5" より広い）
+            label.set_text(s)
+            widths[s] = label.get_window_extent().width
+        label.set_text(max(widths, key=widths.get))
+        frames["label"] = label
 
 
 def colour_numbers(field, vmin: float, vmax: float, n: int) -> np.ndarray:
@@ -177,6 +185,7 @@ def colour_numbers(field, vmin: float, vmax: float, n: int) -> np.ndarray:
 
     番号の決め方は matplotlib の Normalize と Colormap が配列にする計算と同じ: 整数は float32 か float64 にし、引く・割る・
     n 倍の各段を配列の型で丸める（float64 の場を先に float32 にすると、大きな下駄の上の小さな変化が潰れる）。
+    有限の値は、計算の途中で型の範囲を超えて inf になっても端の色（matplotlib が bad にするのは有限でない値だけ）。
     """
     a = np.asarray(field)
     t = np.array(a, dtype=a.dtype if a.dtype.kind == "f" else np.promote_types(a.dtype, np.float32))
@@ -184,6 +193,7 @@ def colour_numbers(field, vmin: float, vmax: float, n: int) -> np.ndarray:
         t -= np.float64(vmin)
         t /= np.float64(vmax) - np.float64(vmin)
         t *= n
+        np.clip(t, -1, n, out=t, where=np.isfinite(a))
         np.floor(t, out=t)
     out = t.astype(np.float32)
     out += np.float32(0.5)

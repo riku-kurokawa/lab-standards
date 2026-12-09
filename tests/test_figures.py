@@ -298,6 +298,10 @@ def test_animation_is_written_with_one_colour_scale_for_all_frames(wave, monkeyp
     (figs / "wave.mp4").write_bytes(b"made by hand")
     render(spec)
     assert (figs / "wave.mp4").read_bytes() == b"made by hand"
+    (figs / "wave.mp4").unlink()
+    put(spec, WAVE + "[animate]\nwidth = 640\n[options]\nclim = [1.0, -1.0]\n")  # diverging は |clim| の最大で描く
+    render(spec)
+    assert sorted(f.name for f in figs.glob("wave*")) == ["wave.figmeta.json", "wave.mp4", "wave.png"]
 
 
 def test_animation_label_changes_per_frame_and_png_is_the_first_frame(wave, monkeypatch):
@@ -328,6 +332,18 @@ def test_animation_label_changes_per_frame_and_png_is_the_first_frame(wave, monk
         render(put(project / "figspecs" / "two.toml", WAVE.replace("wave.h5", "two.h5") + '[animate]\nt = "t"\n'))
         last.append(seen[1])
     assert np.array_equal(*last)
+    # 大きな下駄の上の小さな変化も、先に float32 にせず塗る（float32 にすると十数色に潰れる）
+    seen.clear()
+    h5(project / "data" / "processed" / "atm.h5", {"p": 101325 + 0.05 * p, "x": x, "y": y})
+    render(
+        put(
+            project / "figspecs" / "atm.toml",
+            WAVE.replace("wave.h5", "atm.h5").replace("true", "false") + "[animate]\nwidth = 640\n",
+        )
+    )
+    h, w = seen[0].shape[:2]
+    inside = seen[0][int(0.35 * h) : int(0.65 * h), int(0.3 * w) : int(0.55 * w)].reshape(-1, 4)
+    assert len(np.unique(inside, axis=0)) > 20
 
 
 def test_animation_label_defaults_and_mistakes():
@@ -339,11 +355,13 @@ def test_animation_label_defaults_and_mistakes():
     assert len(set(_labels(None, 1000 + np.array([1e-4, 2e-4]), "w"))) == 2  # 6 桁で同じになるなら桁を増やす
     assert _labels(None, np.array([b"step 1", b"step 2"]), "w") == ["step 1", "step 2"]  # HDF5 の文字列は bytes
     assert _labels("{} 回目", np.array([b"a"]), "w") == ["a 回目"]
+    assert _labels(None, np.array([0.1, np.nan, np.nan]), "w") == ["0.1", "nan", "nan"]  # NaN は 1 つの値と数える
     for fmt, pat in (
         ("t = %.1f", r"値の入る \{\}"),
         ("{t:.1f}", "入れられません"),
         ("{:d}", "入れられません"),
         ("{} {}", "入れ"),
+        ("{0.value}", "入れられません"),
     ):
         with pytest.raises(ValueError, match=rf"w: \[animate\] label .*{pat}"):
             _labels(fmt, np.array([0.5]), "w")
@@ -353,7 +371,7 @@ def test_animation_label_is_in_the_layout_check(wave):
     """フレームごとの文字が題に重なると、止め絵と同じく図の体裁の検査が知らせる（overlap = "error" なら作らない）."""
     pytest.importorskip("imageio_ffmpeg")
     project = wave[0]
-    text = WAVE.replace("[labels]\n", '[labels]\ntitle = "Sound pressure field at 40 kHz"\n')
+    text = WAVE.replace("[labels]\n", '[labels]\ntitle = "Sound pressure field of the plane wave at 40 kHz"\n')
     spec = put(project / "figspecs" / "t.toml", text + '[animate]\nwidth = 640\nt = "t"\nlabel = "t = {:.2f} ms"\n')
     render(spec)
     issues = meta(project / "figures" / "t.figmeta.json")["layout_issues"]
@@ -416,8 +434,13 @@ def test_animation_colour_numbers_follow_matplotlib_for_every_dtype(wave):
         (p0.astype(np.float16), -1.0, 1.0),
         ((p0 * 1000).astype(np.int64), -800, 900),
         (p0.astype(np.float32), -0.8, 0.9),
+        (np.float16([300, -300, 0.5]), 0.0, 1.0),  # 型の範囲を超えて inf になる有限の値も端の色
+        (np.float32([9.97e36, -9.97e36, 0.5]), -1.0, 1.0),  # 隠していない埋め値（netCDF）
+        (np.array([1e300, -1e300, 0.5]), -1.0, 1.0),
     ):
-        got = np.clip(np.floor(animate.colour_numbers(a, lo, hi, 256)), 0, 255)
+        numbers = animate.colour_numbers(a, lo, hi, 256)
+        assert np.isfinite(numbers).all(), a  # 有限の値は bad（有限でない値の色）にしない
+        got = np.clip(np.floor(numbers), 0, 255)
         want = np.round(cmap(Normalize(lo, hi)(a))[..., 0] * 255)
         assert np.array_equal(got, want), a.dtype
     assert len(np.unique(animate.colour_numbers(101325 + 0.05 * p0, 101325 - 0.05, 101325 + 0.05, 256))) > 100
@@ -443,6 +466,7 @@ def test_animation_refuses_what_it_cannot_draw_like_matplotlib():
             plt.close(fig)
 
     assert chrome((1000 + 0.1 * np.arange(24)).astype(np.float32))["width"] == 1920
+    assert len(chrome(np.arange(24.0), cmap="tab10")["lut_rgba"]) == 10  # 256 色に引き直さない
     for kw, pat in (
         ({"x": np.geomspace(1, 100, 24)}, "等間隔ではありません"),
         ({"x": np.arange(24.0), "yscale": "log"}, "対数の軸"),

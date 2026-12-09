@@ -265,7 +265,7 @@ def render(
     meta = out / f"{name}.figmeta.json"
     try:  # 止め絵と動画を切り替えたら、前の figmeta が記す前の種類の出力（labkit が作った pdf か mp4）を消す
         was_anim = "animate" in json.loads(meta.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError):  # 無い・壊れている・表でない
         was_anim = None
     stale = out / f"{name}.{'pdf' if anim else 'mp4'}"
     if was_anim is not None and was_anim != bool(anim) and stale.exists():
