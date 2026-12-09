@@ -339,7 +339,6 @@ def test_animation_colour_bins_match_matplotlib_on_the_edges():
             bad_rgba=(0, 255, 0, 255),
             vmin=vmin,
             vmax=vmax,
-            flip_y=False,
         )
         got = gpufield.NumpyCompositor(**args).render(v[None, :])[0]
         assert np.array_equal(got, want), (vmin, vmax)

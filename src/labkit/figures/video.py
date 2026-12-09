@@ -6,11 +6,11 @@
 
 from __future__ import annotations
 
+import functools
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 import numpy as np
 
@@ -29,7 +29,6 @@ _COLOR = [
     "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
     "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",
 ]
-_probe_cache: dict = {}
 
 
 def find_ffmpeg() -> str:
@@ -46,94 +45,45 @@ def find_ffmpeg() -> str:
         return exe
 
 
-def nvenc_works(width=256, height=256, fps=30, exe=None) -> bool:
-    """この大きさの 2 フレームを h264_nvenc で試しに圧縮し、ffmpeg が成功したときだけ True."""
-    exe = exe or find_ffmpeg()
-    key = (exe, width, height)
-    if key not in _probe_cache:
-        cmd = [
-            exe,
-            *_QUIET,
-            "-f",
-            "lavfi",
-            "-i",
-            f"color=c=gray:s={width}x{height}:r={fps}",
-            "-frames:v",
-            "2",
-            *_COLOR,
-            *ENCODER_ARGS["h264_nvenc"],
-            "-f",
-            "null",
-            "-",
-        ]
-        try:
-            done = subprocess.run(cmd, capture_output=True, timeout=120)
-            _probe_cache[key] = (done.returncode == 0, done.stderr.decode(errors="replace").strip())
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            _probe_cache[key] = (False, repr(exc))
-    return _probe_cache[key][0]
+@functools.cache
+def nvenc_works(exe: str, width: int, height: int, fps) -> bool:
+    """この大きさの 2 フレームを h264_nvenc で試しに圧縮し、ffmpeg が成功したときだけ True（同じ引数では 1 回だけ試す）."""
+    cmd = [exe, *_QUIET, "-f", "lavfi", "-i", f"color=c=gray:s={width}x{height}:r={fps}", "-frames:v", "2"]
+    cmd += [*_COLOR, *ENCODER_ARGS["h264_nvenc"], "-f", "null", "-"]
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=120).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 class VideoWriter:
     """write(rgba) で (height, width, 4) uint8 のフレームを渡し、close() でファイルを閉じる（with でも使える）.
 
-    encoder: "libx264"（既定）か "h264_nvenc"（この機械で使えなければ、知らせて libx264 に替える）。
-    yuv420p は偶数の大きさが要るので、奇数なら端の 1 行・1 列を繰り返して足す。
-    属性: encoder（使ったもの）、frames、write_seconds（パイプで待った時間）、close_seconds。
+    width と height は偶数（yuv420p）。encoder: "libx264"（既定）か "h264_nvenc"（この機械で使えなければ、知らせて
+    libx264 に替える）。属性 encoder は実際に使ったもの。
     """
 
-    def __init__(self, path, width, height, fps, *, encoder="libx264", extra_args=()):
-        self.path, self.width, self.height, self.fps = str(path), int(width), int(height), fps
-        self._pad = (self.height % 2, self.width % 2)
-        w, h = self.width + self._pad[1], self.height + self._pad[0]
-        self._exe = find_ffmpeg()
-        if encoder not in ENCODER_ARGS:
-            raise ValueError(f"encoder は {sorted(ENCODER_ARGS)} のどれかです（{encoder!r}）")
-        if encoder == "h264_nvenc" and not nvenc_works(w, h, fps, self._exe):
+    def __init__(self, path, width, height, fps, *, encoder="libx264"):
+        self.width, self.height = int(width), int(height)
+        exe = find_ffmpeg()
+        if encoder == "h264_nvenc" and not nvenc_works(exe, self.width, self.height, fps):
             print("[animate] h264_nvenc がこの機械で使えないので libx264 で圧縮します", file=sys.stderr)
             encoder = "libx264"
         self.encoder = encoder
-        self.frames, self.write_seconds, self.close_seconds = 0, 0.0, 0.0
         self._log = tempfile.TemporaryFile()  # パイプでなくファイル: ffmpeg が stderr で詰まらない
-        cmd = [
-            self._exe,
-            "-y",
-            *_QUIET,
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgba",
-            "-s",
-            f"{w}x{h}",
-            "-framerate",
-            str(fps),
-            "-i",
-            "-",
-            "-an",
-            *_COLOR,
-            *ENCODER_ARGS[self.encoder],
-            *extra_args,
-            "-movflags",
-            "+faststart",
-            self.path,
-        ]
+        cmd = [exe, "-y", *_QUIET, "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{self.width}x{self.height}"]
+        cmd += ["-framerate", str(fps), "-i", "-", "-an", *_COLOR, *ENCODER_ARGS[encoder]]
+        cmd += ["-movflags", "+faststart", str(path)]
         self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self._log)
 
     def write(self, rgba) -> None:
-        if self._proc is None:
-            raise RuntimeError("VideoWriter は閉じています")
         frame = np.ascontiguousarray(rgba, dtype=np.uint8)
         if frame.shape != (self.height, self.width, 4):
             raise ValueError(f"frame must have shape {(self.height, self.width, 4)}, got {frame.shape}")
-        if any(self._pad):
-            frame = np.pad(frame, ((0, self._pad[0]), (0, self._pad[1]), (0, 0)), mode="edge")
-        t0 = time.perf_counter()
         try:
             self._proc.stdin.write(memoryview(frame).cast("B"))
         except OSError as exc:  # BrokenPipeError / EINVAL: ffmpeg が終了している
             raise OSError(f"ffmpeg（{self.encoder}）が止まりました: {self._finish()[1]}") from exc
-        self.write_seconds += time.perf_counter() - t0
-        self.frames += 1
 
     def _finish(self):
         """パイプを閉じて ffmpeg の終了を待つ。返り値 = (終了コード, ffmpeg の出力)."""
@@ -151,9 +101,7 @@ class VideoWriter:
     def close(self) -> None:
         if self._proc is None:
             return
-        t0 = time.perf_counter()
-        code, text = self._finish()
-        self.close_seconds = time.perf_counter() - t0  # ffmpeg が残りを圧縮し、moov を先頭に書き直す
+        code, text = self._finish()  # ffmpeg が残りを圧縮し、moov を先頭に書き直すのを待つ
         if code != 0:
             raise OSError(f"ffmpeg（{self.encoder}）が失敗しました（終了コード {code}）: {text}")
 

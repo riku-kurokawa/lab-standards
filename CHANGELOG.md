@@ -2,6 +2,20 @@
 
 v2.6.1 以前の履歴はタグ `v2.6.1` の `CHANGELOG.md` にある。
 
+## v3.1.1 — 2026-12-10
+
+**アニメーションの整理**。互換を保つ修正で、動画・png・figmeta は v3.1.0 と同じ画素・同じ値になる
+（9 つの figspec の全 42 フレームを GPU と numpy の両方で照合した）。上げるときは tag を `v3.1.1` に書き換えて `uv sync`。
+
+- `[animate]` の配列名（`[data] z`・`[animate] t`）の打ち間違いが、止め絵と同じ 1 行のエラー（`'pp（ある名前: …）' がありません…`）になる。
+  これまでは KeyError のトレースバックだった。panels に `[animate]` を書いたときのエラーの文面も、ほかの型と同じものにした。
+- データのファイルを 1 回だけ読む（これまで 2 回）。色の範囲はフレームごとに見て、全フレームの写しを作らない。
+  色の範囲の決め方は panels の `clim = "shared"` と同じ関数（`labkit.figures.common.color_range`）にした。
+- GPU で描けないときの知らせに、描けない理由を出す。
+- 内部の整理（README・figspec には出ていないもの）: `labkit.figures.gpufield` の使っていなかった `interpolation="bilinear"` の経路・
+  `flip_y`（`extent_px` の順で表す）・`adapter_summary()`・`last_timing`、`labkit.figures.video.VideoWriter` の奇数の大きさの詰め物・
+  `extra_args`・時間の属性を除いた。`nvenc_works` の引数は `(exe, width, height, fps)` になった。
+
 ## v3.1.0 — 2026-12-10
 
 **アニメーション（`[animate]`）: 面を GPU で塗る**（`docs/decisions/0004-gpu-animation.md`）。互換を保つ追加で、既存の figspec からは今までと同じ図が出る。

@@ -23,7 +23,7 @@ from labkit._util import git_info, labkit_source, now_iso, rel_or_abs, sha256_fi
 from labkit._version import __version__
 from labkit.config import find_root, load_lab, read_toml
 from labkit.figures import templates as _templates  # noqa: F401  型を登録する
-from labkit.figures.common import REGISTRY, Context, get_array
+from labkit.figures.common import REGISTRY, Context, color_range, get_array
 
 PANELS = "panels"
 PANELS_DOC = """panels — 複数パネル（(a)(b)… の見出しを付ける）.
@@ -86,8 +86,6 @@ def load_spec(path: str | Path) -> dict:
     if spec["template"] == PANELS:
         if not spec.get("panel"):
             raise ValueError(f"{path}: panels には [[panel]] が 1 つ以上必要です")
-        if "animate" in spec:
-            raise ValueError(f"{path}: [animate] は 1 枚の図だけ（panels は動かせません）")
         for i, p in enumerate(spec["panel"]):
             if p.get("template") == PANELS:
                 raise ValueError(f"{path}: panel の入れ子はできません")
@@ -114,11 +112,7 @@ def _shared_clim(spec: dict, ctx) -> None:
         group = [(p, z) for p, z in zip(hm, zs, strict=True) if bool(p["data"].get("diverging")) is kind]
         if not group:
             continue
-        if kind:
-            lim = max(float(np.nanmax(np.abs(z))) for _, z in group)
-            clim = [-lim, lim]
-        else:
-            clim = [min(float(np.nanmin(z)) for _, z in group), max(float(np.nanmax(z)) for _, z in group)]
+        clim = color_range([z for _, z in group], diverging=kind)
         for p, _ in group:
             p["options"]["clim"] = clim
 
@@ -185,10 +179,6 @@ def render(
 
     ctx = Context(load=load)
     frames = None
-    if "animate" in spec:  # 動画: 型は最初のフレームを描き、残りは animate が面だけを塗り替える
-        from labkit.figures import animate
-
-        ctx, frames = animate.prepare(spec, ctx, str(spec_path))
     if spec["template"] == PANELS:
         rows, cols = spec.get("layout", [1, len(spec["panel"])])
         sx, sy = SHARE[spec["share"]] if "share" in spec else (False, False)
@@ -208,6 +198,10 @@ def render(
         fig, ax = plt.subplots(figsize=style.figsize(spec.get("size", "single")), layout="constrained")
         parts = [(spec, ax)]
     try:
+        if "animate" in spec:  # 動画: 型は最初のフレームを描き、残りは animate が面だけを塗り替える
+            from labkit.figures import animate
+
+            ctx, frames = animate.prepare(spec, ctx, str(spec_path))
         if spec.get("clim") == "shared":
             _shared_clim(spec, ctx)
         for i, (sub, ax) in enumerate(parts):
@@ -241,12 +235,13 @@ def render(
     try:
         if frames is not None:
             paths, anim = animate.write(fig, parts[0][1], frames, out, name)
-        for ext in () if frames is not None else ("pdf", "png"):
-            p = out / f"{name}.{ext}"
-            tmp = out / f".{name}.tmp.{ext}"
-            fig.savefig(tmp, format=ext, metadata={"Creator": f"labkit {__version__}"} if ext == "pdf" else None)
-            tmp.replace(p)
-            paths.append(p)
+        else:
+            for ext in ("pdf", "png"):
+                p = out / f"{name}.{ext}"
+                tmp = out / f".{name}.tmp.{ext}"
+                fig.savefig(tmp, format=ext, metadata={"Creator": f"labkit {__version__}"} if ext == "pdf" else None)
+                tmp.replace(p)
+                paths.append(p)
     finally:
         plt.close(fig)
     write_json_atomic(

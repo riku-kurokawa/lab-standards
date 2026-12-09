@@ -36,7 +36,7 @@ uv add --editable ../lab-standards                                              
 uv run labkit fig list
 ```
 
-- 版を固定したいとき（共有・HPC）: `uv add "labkit @ git+https://github.com/riku-kurokawa/lab-standards@v3.1.0"`。
+- 版を固定したいとき（共有・HPC）: `uv add "labkit @ git+https://github.com/riku-kurokawa/lab-standards@v3.1.1"`。
 - アニメーションを作るなら extra `gpu` も入れる（wgpu と ffmpeg）: `uv add --editable "../lab-standards[gpu]"`。
 - プロジェクトの外でも `labkit` コマンドを使うなら: `uv tool install --editable <clone>`。
 - Claude Code の skills: `/plugin marketplace add riku-kurokawa/lab-standards` → `/plugin install lab-rules@lab-standards`。

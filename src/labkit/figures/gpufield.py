@@ -14,12 +14,12 @@ pcolormesh を描いたときと同じ画素になるように、次の決まり
 
 from __future__ import annotations
 
-import time
+import functools
 import warnings
 
 import numpy as np
 
-__all__ = ["FieldCompositor", "NumpyCompositor", "available", "adapter_summary", "over"]
+__all__ = ["FieldCompositor", "NumpyCompositor", "available", "over"]
 
 F = np.float32
 
@@ -29,7 +29,7 @@ struct Params {
     clip: vec4<f32>,  // left, top, right, bottom
     bg: vec4<i32>,
     bad: vec4<i32>,
-    dims: vec4<i32>,  // ncols, nrows, flags (1: x reversed, 2: y reversed, 4: bilinear)
+    dims: vec4<i32>,  // ncols, nrows, flags (1: x reversed, 2: y reversed)
 };
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var field_tex: texture_2d<f32>;
@@ -74,24 +74,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<u32> {
     let q = (p - P.grid.xy) * P.grid.zw;  // position in cells
     var under = P.bg.rgb;
     if (all(p >= P.clip.xy) && all(p < P.clip.zw) && all(q > vec2<f32>(0.0)) && all(q <= vec2<f32>(P.dims.xy))) {
-        var v: f32;
-        var ok: bool;
-        if ((P.dims.z & 4) != 0) {  // bilinear between cell centres, by 4 loads
-            let f = floor(q - 0.5);
-            let w = (q - 0.5) - f;
-            let k = vec2<i32>(f);
-            let a = fetch(k);
-            let b = fetch(k + vec2<i32>(1, 0));
-            let c = fetch(k + vec2<i32>(0, 1));
-            let d = fetch(k + vec2<i32>(1, 1));
-            ok = finite(a) && finite(b) && finite(c) && finite(d);
-            v = (a * (1.0 - w.x) + b * w.x) * (1.0 - w.y) + (c * (1.0 - w.x) + d * w.x) * w.y;
-        } else {
-            v = fetch(vec2<i32>(ceil(q)) - 1);
-            ok = finite(v);
-        }
+        let v = fetch(vec2<i32>(ceil(q)) - 1);
         var c = P.bad;
-        if (ok) { c = vec4<i32>(textureLoad(lut_tex, vec2<i32>(colour_index(v), 0), 0)); }
+        if (finite(v)) { c = vec4<i32>(textureLoad(lut_tex, vec2<i32>(colour_index(v), 0), 0)); }
         under = over(under, c);
     }
     let chrome = vec4<i32>(textureLoad(chrome_tex, vec2<i32>(p), 0));
@@ -115,8 +100,6 @@ class _Setup:
         lut_rgba,
         vmin,
         vmax,
-        flip_y,
-        interpolation="nearest",
         bad_rgba=(0, 0, 0, 0),
     ):
         self.W, self.H = int(width), int(height)
@@ -127,8 +110,6 @@ class _Setup:
             raise ValueError(f"chrome_rgba の形は (height, width, 4) です（{self.chrome.shape}）")
         if self.lut.shape != (256, 4):
             raise ValueError("lut_rgba の形は (256, 4) です")
-        if interpolation not in ("nearest", "bilinear"):
-            raise ValueError("interpolation must be 'nearest' or 'bilinear'")
         if not (np.isfinite([vmin, vmax]).all() and vmin < vmax):
             raise ValueError(f"色の範囲は有限で vmin < vmax でなければなりません（vmin={vmin}, vmax={vmax}）")
         if (
@@ -139,24 +120,19 @@ class _Setup:
             or self.extent[1] == self.extent[3]
         ):
             raise ValueError("extent_px and clip_px must be 4 finite numbers, extent_px with a non-zero size")
-        self.vmin, self.vmax, self.flip_y, self.bilinear = (
-            float(vmin),
-            float(vmax),
-            bool(flip_y),
-            interpolation == "bilinear",
-        )
+        self.vmin, self.vmax = float(vmin), float(vmax)
         self.bg = np.array(background_rgb, np.uint8).reshape(3)
         self.bad = np.array(bad_rgba, np.uint8).reshape(4)
         self.shape = None
 
-    def index(self, v, ok=None):
-        """float32 の値の色の番号 0..255。ok でない所（既定: 有限でない値）は 256。numpy 2 以降で matplotlib の Normalize と
-        Colormap が float32 の配列にする計算と同じ（各段の中は float64、段の後は float32）."""
+    def index(self, v):
+        """float32 の値の色の番号 0..255、有限でない値は 256。numpy 2 以降で matplotlib の Normalize と Colormap が
+        float32 の配列にする計算と同じ（各段の中は float64、段の後は float32）."""
         with np.errstate(all="ignore"):
             t = (v.astype(np.float64) - self.vmin).astype(F)
             t = (t.astype(np.float64) / (self.vmax - self.vmin)).astype(F)
-            t = np.fmin(np.fmax(t * F(256), 0), 255)  # NaN（bilinear の桁あふれだけ）は 0。シェーダーと同じ
-            return np.where(np.isfinite(v) if ok is None else ok, t, 256).astype(np.intp)
+            t = np.fmin(np.fmax(t * F(256), 0), 255)  # 範囲の外は端の色
+            return np.where(np.isfinite(v), t, 256).astype(np.intp)
 
     def edges(self):
         """(256,) float32。edges[k] = 色の番号が k 以上になる最小の値、edges[0] = -inf。有限の v の番号は edges[k] <= v となる
@@ -184,7 +160,7 @@ class _Setup:
         u = np.zeros(20, F)
         u[0:4] = min(left, right), min(top, bottom), nx / abs(right - left), ny / abs(bottom - top)
         u[4:8] = self.clip
-        flags = int(left > right) | int((top > bottom) != self.flip_y) << 1 | int(self.bilinear) << 2
+        flags = int(left > right) | int(top > bottom) << 1
         u[8:20].view(np.int32)[:11] = *self.bg, 255, *self.bad, nx, ny, flags
         return u
 
@@ -198,21 +174,14 @@ def over(p, c):
     )
 
 
-def _axis(npx, lo, inv, n, clip0, clip1, rev, bilinear):
-    """1 つの軸で、場が載る画素とそのセルの番号（シェーダーと同じ float32 の計算）."""
+def _axis(npx, lo, inv, n, clip0, clip1, rev):
+    """1 つの軸で、場が載る画素の範囲とそのセルの番号（シェーダーと同じ float32 の計算）."""
     p = np.arange(npx, dtype=F) + F(0.5)
     q = (p - lo) * inv
     sel = np.flatnonzero((p >= clip0) & (p < clip1) & (q > 0) & (q <= n))  # いつも 1 つの連続した範囲
-    q, span = q[sel], slice(sel[0], sel[-1] + 1) if sel.size else slice(0, 0)
-
-    def fix(k):
-        k = np.clip(k, 0, n - 1)
-        return n - 1 - k if rev else k
-
-    if not bilinear:
-        return span, fix(np.ceil(q).astype(np.intp) - 1), None, None
-    f = np.floor(q - F(0.5))
-    return span, fix(f.astype(np.intp)), fix(f.astype(np.intp) + 1), (q - F(0.5)) - f
+    span = slice(sel[0], sel[-1] + 1) if sel.size else slice(0, 0)
+    k = np.clip(np.ceil(q[sel]).astype(np.intp) - 1, 0, n - 1)
+    return span, n - 1 - k if rev else k
 
 
 class NumpyCompositor:
@@ -235,46 +204,34 @@ class NumpyCompositor:
         if self._geom is None or field.shape != s.shape:
             u = s.uniforms(field.shape)  # 形が変わっていたら例外
             nx, ny, flags = (int(v) for v in u[8:20].view(np.int32)[8:11])
-            gx = _axis(s.W, u[0], u[2], nx, u[4], u[6], flags & 1, s.bilinear)
-            gy = _axis(s.H, u[1], u[3], ny, u[5], u[7], flags & 2, s.bilinear)
-            iy, ix = np.nonzero(s.chrome[gy[0], gx[0], 3])  # 場が載る画素のうち、上に chrome がある所
-            self._geom = gx, gy, iy, ix, s.chrome[gy[0], gx[0]][iy, ix]
-        (xs, c0, c1, wx), (ys, r0, r1, wy), iy, ix, chrome = self._geom
+            xs, cols = _axis(s.W, u[0], u[2], nx, u[4], u[6], flags & 1)
+            ys, rows = _axis(s.H, u[1], u[3], ny, u[5], u[7], flags & 2)
+            iy, ix = np.nonzero(s.chrome[ys, xs, 3])  # 場が載る画素のうち、上に chrome がある所
+            self._geom = xs, cols, ys, rows, iy, ix, s.chrome[ys, xs][iy, ix]
+        xs, cols, ys, rows, iy, ix, chrome = self._geom
         if out is None:
             out = self._static.copy()
         else:
             np.copyto(out, self._static)
-        if not (c0.size and r0.size):
+        if not (cols.size and rows.size):
             return out
+        index = s.index(field)  # セルに色を付けてから、画素に広げる
         region = out[ys, xs].view(np.uint32)[..., 0]  # view: R, G, B と A = 255 を一度に書く
-        if s.bilinear:
-            top, bottom, wy = field[r0], field[r1], wy[:, None]
-            a, b, c, d = top[:, c0], top[:, c1], bottom[:, c0], bottom[:, c1]
-            with np.errstate(all="ignore"):
-                v = (a * (F(1) - wx) + b * wx) * (F(1) - wy) + (c * (F(1) - wx) + d * wx) * wy
-            index = s.index(v, np.isfinite(a) & np.isfinite(b) & np.isfinite(c) & np.isfinite(d))
-            region[...], under = self._under32[index], self._under[index[iy, ix]]
-        else:  # セルに色を付けてから、画素に広げる
-            index = s.index(field)
-            region[...], under = self._under32[index][r0][:, c0], self._under[index[r0[iy], c0[ix]]]
-        out[ys, xs][iy, ix, :3] = over(under, chrome)  # 上に chrome がある少数の画素
+        region[...] = self._under32[index][rows][:, cols]
+        out[ys, xs][iy, ix, :3] = over(self._under[index[rows[iy], cols[ix]]], chrome)  # 上に chrome がある少数の画素
         return out
 
 
-_GPU = None  # 試した後は (wgpu, アダプタの説明, device)。device を作れなければ (None, 理由, None)
-
-
+@functools.lru_cache(maxsize=1)
 def _gpu():
-    global _GPU
-    if _GPU is None:
-        try:
-            import wgpu
+    """(wgpu, アダプタの説明, device)。device を作れなければ (None, 理由, None)。結果は覚えておく."""
+    try:
+        import wgpu
 
-            adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
-            _GPU = (wgpu, adapter.summary, adapter.request_device_sync())
-        except Exception as exc:  # wgpu が無い、GPU が無い、ドライバの不具合
-            _GPU = (None, f"no GPU device: {exc!r}", None)
-    return _GPU
+        adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
+        return wgpu, adapter.summary, adapter.request_device_sync()
+    except Exception as exc:  # wgpu が無い、GPU が無い、ドライバの不具合
+        return None, f"no GPU device: {exc!r}", None
 
 
 def available() -> bool:
@@ -282,31 +239,24 @@ def available() -> bool:
     return _gpu()[2] is not None
 
 
-def adapter_summary() -> str:
-    """例: 'NVIDIA GeForce RTX ... (DiscreteGPU) via Vulkan'。GPU が無ければ 'no GPU device: <理由>'."""
-    return _gpu()[1]
-
-
 class FieldCompositor:
     """FieldCompositor(width, height, *, chrome_rgba, background_rgb, extent_px, clip_px, lut_rgba, vmin, vmax,
-    flip_y, interpolation="nearest", bad_rgba=(0, 0, 0, 0)).  render(field) -> (H, W, 4) uint8, opaque.
+    bad_rgba=(0, 0, 0, 0)).  render(field) -> (H, W, 4) uint8, opaque.
 
     chrome_rgba は (H, W, 4) uint8（乗算済みでないアルファ）で、場の上に重ねる。場の無い所は background_rgb（0..255）。
-    extent_px = (left, top, right, bottom) はセルの外側の端。列 0 が left（left > right なら左右が逆）、行 0 が top
-    （flip_y なら bottom）。clip_px は軸の矩形。lut_rgba は (256, 4) uint8、有限でない値は bad_rgba。
-    interpolation は "nearest" か "bilinear"。
+    extent_px = (left, top, right, bottom) はセルの外側の端で、列 0 が left、行 0 が top にある（left > right なら
+    左右が、top > bottom なら上下が逆）。clip_px は軸の矩形。lut_rgba は (256, 4) uint8、有限でない値は bad_rgba。
 
     GPU の資源は 1 回だけ作って使い回す。render() の途中で GPU が失敗したら（device を失った、メモリ不足）、
-    RuntimeWarning を出して、そのフレームから後は NumpyCompositor で描く。
-    属性: adapter（どこで描いているか）、last_timing（秒: 場の転送、描画と読み戻し）。
+    RuntimeWarning を出して、そのフレームから後は NumpyCompositor で描く。属性 adapter はどこで描いているか。
     """
 
     def __init__(self, width, height, **kwargs):
         s = self._s = _Setup(width, height, **kwargs)
-        self._fallback, self.last_timing = None, (0.0, 0.0)
+        self._fallback = None
         wgpu, self.adapter, dev = _gpu()
         if dev is None:
-            raise RuntimeError(f"{self.adapter}: check available(), or use NumpyCompositor")
+            raise RuntimeError(f"{self.adapter}（GPU で描くには labkit[gpu] の wgpu と GPU が要ります）")
         self._wgpu, self._dev, self._limit = wgpu, dev, dev.limits["max-texture-dimension-2d"]
         if max(s.W, s.H) > self._limit:
             raise ValueError(f"出力 {s.W}x{s.H} が GPU のテクスチャの上限 {self._limit} を超えています")
@@ -320,9 +270,8 @@ class FieldCompositor:
             size=(s.W, s.H, 1), format="rgba8uint", usage=tu.RENDER_ATTACHMENT | tu.COPY_SRC
         )
         self._target_view = self._target.create_view()
-        self._stride = (
-            -(-s.W * 4 // 256) * 256
-        )  # copy_texture_to_buffer は bytes_per_row が 256 の倍数であることを求める
+        # copy_texture_to_buffer は bytes_per_row が 256 の倍数であることを求める
+        self._stride = -(-s.W * 4 // 256) * 256
         self._readback = dev.create_buffer(size=self._stride * s.H, usage=bu.COPY_DST | bu.MAP_READ)
         self._ubuf = dev.create_buffer(size=80, usage=bu.UNIFORM | bu.COPY_DST)
         kinds = ("unfilterable-float", "unfilterable-float", "uint", "uint")  # field, edges, lut, chrome
@@ -367,7 +316,6 @@ class FieldCompositor:
         field = np.ascontiguousarray(field, dtype=F)
         if out is not None and (out.shape != (s.H, s.W, 4) or out.dtype != np.uint8):
             raise ValueError(f"out must be a uint8 array of shape {(s.H, s.W, 4)}")
-        t0 = time.perf_counter()
         if self._field is None or field.shape != s.shape:
             ny, nx = field.shape if field.ndim == 2 else (0, 0)
             if max(nx, ny) > self._limit:
@@ -386,7 +334,6 @@ class FieldCompositor:
             )
         try:
             self._write(self._field, field, field.shape[1], field.shape[0])
-            t1 = time.perf_counter()
             enc = dev.create_command_encoder()
             rp = enc.begin_render_pass(
                 color_attachments=[
@@ -414,11 +361,9 @@ class FieldCompositor:
             finally:
                 self._readback.unmap()
         except Exception as exc:  # device を失った・メモリ不足など: 残りのフレームは CPU で描く
-            global _GPU
-            _GPU = None  # 次の FieldCompositor は device を作り直す
+            _gpu.cache_clear()  # 次の FieldCompositor は device を作り直す
             warnings.warn(f"GPU の描画に失敗したので numpy で続けます（{exc!r}）", RuntimeWarning, stacklevel=2)
             self._fallback = NumpyCompositor(s.W, s.H, _setup=s)
             self.adapter = self._fallback.adapter
             return self._fallback.render(field, out)
-        self.last_timing = (t1 - t0, time.perf_counter() - t1)
         return out

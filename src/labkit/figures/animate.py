@@ -18,7 +18,7 @@
 軸・目盛り・カラーバー・文字は型が描いたものをそのまま使うので、止め絵と同じ見た目になる（型の決めごとがそのまま効く）。
 面を塗るのは gpufield（GPU があれば wgpu のシェーダー、無ければ同じ式の numpy）、動画にするのは video（ffmpeg）。
 色の範囲は全フレームで共通（options.clim が無ければ全フレームの最小・最大、diverging は絶対値の最大）。
-使えるのは等間隔の格子・線形の軸・1 枚の図（panels は不可）。
+使えるのは heatmap の等間隔の格子・線形の軸・1 枚の図（panels は不可）。
 """
 
 from __future__ import annotations
@@ -37,13 +37,12 @@ from matplotlib.image import imsave
 from matplotlib.transforms import Bbox
 
 from labkit.figures import gpufield
-from labkit.figures.common import Context, get_array
+from labkit.figures.common import Context, color_range, get_array
 from labkit.figures.video import ENCODER_ARGS, VideoWriter
 
 DEFAULTS = {"axis": 0, "encoder": "libx264", "fps": 30, "width": 1920}
 KEYS = {*DEFAULTS, "t", "label"}
-# 動かせる型: フレームを持つ [data] のキーと、1 フレームを型が描く面（QuadMesh の配列: 行 = y、列 = x）に直す関数
-ANIMATED = {"heatmap": ("z", lambda frame: frame.T)}
+TOL_PX = 0.01  # 面の格子が軸に平行・等間隔とみなせるずれ（画素）
 
 
 def _replaced(data, key: str, value):
@@ -54,55 +53,51 @@ def _replaced(data, key: str, value):
 
 def prepare(spec: dict, ctx: Context, where: str) -> tuple[Context, dict]:
     """フレームの配列を読み、色の範囲を全フレームでそろえる。型には最初のフレームだけを渡す ctx と、動画に要るものを返す."""
-    name = spec["template"]
-    if name not in ANIMATED:
-        raise ValueError(f"{where}: [animate] を使える型は {sorted(ANIMATED)} です（{name!r} は動かせません）")
+    if spec["template"] != "heatmap":
+        raise ValueError(f"{where}: [animate] を使える型は heatmap だけです（{spec['template']!r} は動かせません）")
     if unknown := set(spec["animate"]) - KEYS:
         raise ValueError(f"{where}: [animate] の未知のキー {sorted(unknown)}（使えるのは {sorted(KEYS)}）")
     opts = {**DEFAULTS, **spec["animate"]}
     if opts["encoder"] not in ENCODER_ARGS:
         raise ValueError(f"{where}: [animate] encoder は {sorted(ENCODER_ARGS)} のどれかです（{opts['encoder']!r}）")
-    key, to_mesh = ANIMATED[name]
     d, opt = spec["data"], spec["options"]
     data = ctx.load(d["file"])
-    z = np.asarray(get_array(data, d[key]))
+    z = get_array(data, d["z"])
     if z.ndim != 3:
         raise ValueError(
-            f"{where}: [animate] には 3 次元の {d[key]} が必要です（shape={z.shape}。フレームの軸は axis）"
+            f"{where}: [animate] には 3 次元の {d['z']} が必要です（shape={z.shape}。フレームの軸は axis）"
         )
     z = np.moveaxis(z, int(opts["axis"]), 0)
     if "clim" not in opt:  # 全フレームで同じ色の範囲（フレームごとに変えると、色が値を表さなくなる）
-        finite = z[np.isfinite(z)]
-        lo, hi = (float(finite.min()), float(finite.max())) if finite.size else (0.0, 0.0)
-        opt["clim"] = [-max(abs(lo), abs(hi)), max(abs(lo), abs(hi))] if d.get("diverging") else [lo, hi]
+        opt["clim"] = color_range(z, diverging=bool(d.get("diverging")))
     if not opt["clim"][0] < opt["clim"][1]:
         raise ValueError(
             f"{where}: 色の範囲 {opt['clim']} に幅がありません（値が一定か、全部 NaN）。options.clim を書いてください"
         )
     labels = None
     if "label" in opts or "t" in opts:
-        vals = np.asarray(get_array(data, opts["t"])).ravel() if "t" in opts else np.arange(len(z))
+        vals = get_array(data, opts["t"]).ravel() if "t" in opts else np.arange(len(z))
         if len(vals) != len(z):
             raise ValueError(f"{where}: [animate] t の長さ {len(vals)} がフレームの数 {len(z)} と合いません")
         labels = [opts.get("label", "{:g}").format(v) for v in vals.tolist()]
-
-    def load(ref: str):
-        got = ctx.load(ref)
-        return _replaced(got, d[key], z[0]) if ref == d["file"] else got
-
-    return Context(load=load), {"z": z, "to_mesh": to_mesh, "labels": labels, "opts": opts}
+    first = _replaced(data, d["z"], z[0])  # 型が描くのは最初のフレーム（ファイルは読み直さない）
+    return Context(load=lambda ref: first if ref == d["file"] else ctx.load(ref)), {
+        "z": z,
+        "labels": labels,
+        "opts": opts,
+    }
 
 
 def write(fig, ax, frames: dict, out: Path, name: str) -> tuple[list[Path], dict]:
     """型が描き終えた図（最初のフレーム）から <name>.mp4 と <name>.png を作る。返り値 = (保存したファイル, figmeta に残す記録)."""
-    opts, z, labels, to_mesh = frames["opts"], frames["z"], frames["labels"], frames["to_mesh"]
+    opts, z, labels = frames["opts"], frames["z"], frames["labels"]
     meshes = [c for c in ax.collections if isinstance(c, QuadMesh)]
     if len(meshes) != 1:
         raise ValueError(f"[animate]: 動かす面（pcolormesh）が 1 枚の図だけを動かせます（{len(meshes)} 枚ありました）")
     mesh = meshes[0]
     cells = tuple(n - 1 for n in mesh.get_coordinates().shape[:2])
-    if to_mesh(z[0]).shape != cells:
-        raise RuntimeError(f"フレームの形 {to_mesh(z[0]).shape} が型の描いた面 {cells} と合いません")
+    if z[0].T.shape != cells:  # heatmap は z[i, j] を転置して描く（行 = y、列 = x）
+        raise RuntimeError(f"フレームの形 {z[0].T.shape} が型の描いた面 {cells} と合いません")
     # 動画の大きさ（偶数の画素）に図を合わせる。文字と余白は図の大きさ（インチ）に対する比のまま
     w_in, h_in = fig.get_size_inches()
     width = 2 * round(int(opts["width"]) / 2)
@@ -113,6 +108,7 @@ def write(fig, ax, frames: dict, out: Path, name: str) -> tuple[list[Path], dict
     canvas = FigureCanvasAgg(fig)
     label = None
     if labels:  # 題の右側の位置（軸の右上）に、題と同じ大きさで置く。いちばん長い文字で場所を取る
+        # 題（ax.set_title(loc="right")）にはしない: 隠して描くと matplotlib が題の位置を動かしてしまう
         label = ax.annotate(
             max(labels, key=len),
             xy=(1, 1),
@@ -134,21 +130,13 @@ def write(fig, ax, frames: dict, out: Path, name: str) -> tuple[list[Path], dict
     args = chrome_from_figure(fig, mesh)
     if (args["width"], args["height"]) != (width, height):
         raise RuntimeError(f"図の画素数 {args['width']}x{args['height']} が動画の {width}x{height} と合いません")
-    comp = None
-    if gpufield.available():
-        try:
-            comp = gpufield.FieldCompositor(**args)
-        except Exception as exc:  # wgpu の版の違い・ドライバの不具合でも、動画は作る
-            print(f"[animate] GPU の準備に失敗したので CPU（numpy）で描きます（{exc!r}）", file=sys.stderr)
-    else:
-        print(
-            "[animate] GPU が使えないので CPU（numpy）で描きます（GPU で描くには labkit[gpu] の wgpu）", file=sys.stderr
-        )
-    if comp is None:
+    try:
+        comp = gpufield.FieldCompositor(**args)
+    except Exception as exc:  # wgpu が無い・GPU が無い・ドライバの不具合でも、動画は作る
+        print(f"[animate] CPU（numpy）で描きます。GPU で描けない理由: {exc}", file=sys.stderr)
         comp = gpufield.NumpyCompositor(**args)
-    if (
-        label is not None
-    ):  # フレームごとの文字は matplotlib が透明な画素の上に描き、フレームに重ねる（同じ書体・同じ位置）
+    # フレームごとの文字は matplotlib が透明な画素の上に描き、フレームに重ねる（同じ書体・同じ位置）
+    if label is not None:
         renderer = canvas.get_renderer()
         renderer.clear()
         clear = canvas.copy_from_bbox(Bbox.from_extents(x0, y0, x1, y1))
@@ -161,13 +149,15 @@ def write(fig, ax, frames: dict, out: Path, name: str) -> tuple[list[Path], dict
     try:
         with VideoWriter(tmp, width, height, opts["fps"], encoder=opts["encoder"]) as vw:
             for k in range(len(z)):
-                comp.render(np.ascontiguousarray(to_mesh(z[k]), dtype=np.float32), out=frame)
+                comp.render(np.ascontiguousarray(z[k].T, dtype=np.float32), out=frame)
                 if label is not None:
                     canvas.restore_region(clear)
                     label.set_text(labels[k])
                     label.draw(renderer)
                     text = np.asarray(canvas.buffer_rgba())[rows, cols]
-                    frame[rows, cols, :3] = gpufield.over(frame[rows, cols, :3], text)
+                    on = text[..., 3] > 0  # 文字の無い（透明な）画素は重ねても変わらない
+                    region = frame[rows, cols, :3]
+                    region[on] = gpufield.over(region[on], text[on])
                 if k == 0:  # 最初のフレーム（動画に入る画素そのもの）
                     imsave(tmp_png, frame)
                 vw.write(frame)
@@ -191,31 +181,27 @@ def _u8(x):  # float の色 → uint8（Agg と同じ四捨五入）
     return np.floor(np.asarray(x, float) * 255 + 0.5).astype(np.uint8)
 
 
-def _uniform_edges(edges, what, tol_px):
+def _uniform_edges(edges, what):
     """等間隔でなければならないセルの端（画素）の、最初と最後."""
     ideal = np.linspace(edges[0], edges[-1], edges.size)
-    if edges[0] == edges[-1] or np.abs(edges - ideal).max() > tol_px:
+    if edges[0] == edges[-1] or np.abs(edges - ideal).max() > TOL_PX:
         raise ValueError(
             f"[animate]: 面のセルが {what} 方向に等間隔ではありません（対数の軸・不等間隔の格子は動かせません）"
         )
     return float(edges[0]), float(edges[-1])
 
 
-def chrome_from_figure(fig, mesh, *, tol_px=0.01) -> dict:
+def chrome_from_figure(fig, mesh) -> dict:
     """面（mesh）を除いた図を描き、gpufield.FieldCompositor / NumpyCompositor に渡す引数を返す.
 
-    mesh は等間隔の格子に ax.pcolormesh(x, y, C, shading="auto") で描いた QuadMesh（色は線形の Normalize）。
-    返す鍵: width, height, chrome_rgba, background_rgb, extent_px, clip_px, lut_rgba, bad_rgba, vmin, vmax, flip_y。
-    図は Agg の canvas で 2 回描かれ、終わったら元の状態に戻る。
+    mesh は等間隔の格子に ax.pcolormesh(x, y, C, shading="auto", vmin=..., vmax=...) で描いた QuadMesh（色は線形の Normalize）。
+    fig には Agg の canvas が付いていること。図は 2 回描かれ、終わったら元の状態に戻る。
     """
     ax = mesh.axes
-    if not isinstance(mesh, QuadMesh) or ax is None or ax not in fig.axes:
-        raise TypeError("mesh は、この図の軸に ax.pcolormesh が描いた QuadMesh でなければなりません")
     if type(mesh.norm) is not Normalize:
         raise ValueError(f"[animate]: 色の対応は線形だけです（{type(mesh.norm).__name__} は動かせません）")
     if mesh.get_clip_path() is not None or np.ndim(mesh.get_alpha()) != 0:
         raise ValueError("[animate]: 矩形でない切り抜きと、セルごとの透明度は動かせません")
-    mesh.autoscale_None()  # vmin・vmax が未定なら、いまの配列から決める
     kids = ax.get_children()  # matplotlib は zorder の順（同じなら、この並びの順）に描く
     below = [
         a
@@ -231,8 +217,7 @@ def chrome_from_figure(fig, mesh, *, tol_px=0.01) -> dict:
             stacklevel=2,
         )
 
-    old_canvas = fig.canvas
-    canvas = old_canvas if isinstance(old_canvas, FigureCanvasAgg) else FigureCanvasAgg(fig)
+    canvas = fig.canvas
     shown = [(a, a.get_visible()) for a in (mesh, fig.patch, ax.patch)]
     try:
         # 1) 面を除いて描く: 軸の外は matplotlib が描いた画素そのもの
@@ -247,8 +232,6 @@ def chrome_from_figure(fig, mesh, *, tol_px=0.01) -> dict:
     finally:
         for artist, visible in shown:
             artist.set_visible(visible)
-        if canvas is not old_canvas:
-            fig.set_canvas(old_canvas)
     height, width = opaque.shape[:2]
 
     # 軸の矩形。Agg は切り抜きの箱を画素に丸める（_backend_agg.h の set_clipbox）
@@ -275,11 +258,10 @@ def chrome_from_figure(fig, mesh, *, tol_px=0.01) -> dict:
     # Agg がセルの端を floor(端 + 0.5) に寄せることと同じになる
     corners = mesh.get_coordinates()
     px = mesh.get_transform().transform(corners.reshape(-1, 2)).reshape(corners.shape)
-    if np.abs(px[..., 0] - px[0, :, 0]).max() > tol_px or np.abs(px[..., 1] - px[:, :1, 1]).max() > tol_px:
+    if np.abs(px[..., 0] - px[0, :, 0]).max() > TOL_PX or np.abs(px[..., 1] - px[:, :1, 1]).max() > TOL_PX:
         raise ValueError("[animate]: 面が軸に平行な格子ではありません")
-    x_first, x_last = _uniform_edges(px[0, :, 0], "x", tol_px)
-    y_first, y_last = _uniform_edges(height - px[:, 0, 1], "y", tol_px)  # 行 0 は y_first にある
-    flip_y = y_first > y_last  # True: 行 0 が下（上向きの y 軸）
+    x_first, x_last = _uniform_edges(px[0, :, 0], "x")
+    y_first, y_last = _uniform_edges(height - px[:, 0, 1], "y")  # 行 0 は y_first にある
 
     # 色: QuadMesh が Agg に渡す値（カラーマップの float RGBA）を、Agg と同じ丸めで 8 bit にする
     cmap, alpha = mesh.cmap, mesh.get_alpha()
@@ -293,11 +275,10 @@ def chrome_from_figure(fig, mesh, *, tol_px=0.01) -> dict:
         "height": height,
         "chrome_rgba": chrome,
         "background_rgb": tuple(int(v) for v in background),
-        "extent_px": (x_first, min(y_first, y_last), x_last, max(y_first, y_last)),
+        "extent_px": (x_first, y_first, x_last, y_last),
         "clip_px": (left, top, right, bottom),
         "lut_rgba": table[:256],
         "bad_rgba": tuple(int(v) for v in table[256]),
         "vmin": float(mesh.norm.vmin),
         "vmax": float(mesh.norm.vmax),
-        "flip_y": bool(flip_y),
     }

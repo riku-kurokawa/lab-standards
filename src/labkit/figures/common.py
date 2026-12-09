@@ -179,6 +179,22 @@ def add_colorbar(ax, mappable, spec, default):
     cb.set_label(spec.get("labels", {}).get("colorbar", default))
 
 
+def color_range(arrays, diverging=False) -> list[float]:
+    """いくつかの配列に共通の色の範囲: 有限な値の最小・最大（diverging なら 0 を中心に絶対値の最大）。有限な値が無ければ [0, 0].
+
+    配列を 1 つずつ（3 次元の配列ならフレームごとに）見るので、大きな配列の写しを作らない。
+    """
+    lo, hi = np.inf, -np.inf
+    for a in arrays:
+        finite = a[np.isfinite(a)]
+        if finite.size:
+            lo, hi = min(lo, float(finite.min())), max(hi, float(finite.max()))
+    if lo > hi:
+        return [0.0, 0.0]
+    lim = max(abs(lo), abs(hi))
+    return [-lim, lim] if diverging else [lo, hi]
+
+
 # ---------- データの取り出し ----------
 def get_array(d: dict, key: str):
     """{名前: 配列} から配列を取る（"grp/x" で階層）."""

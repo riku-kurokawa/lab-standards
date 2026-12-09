@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import re
+from collections import Counter
 from pathlib import Path
 
 from labkit._util import git, git_status, read_json, write_text_atomic
@@ -66,10 +67,8 @@ def _uncommitted(paths: list[str]) -> list[str]:
     """未コミットのファイル。10 件までは 1 行ずつ、それより多ければ最上位のディレクトリごとに件数でまとめる（読める長さに保つ）."""
     if len(paths) <= 10:
         return [f"- 未コミット: {p}" for p in paths]
-    groups: dict[str, list[str]] = {}
-    for p in paths:
-        groups.setdefault(p.split("/", 1)[0] + "/" if "/" in p else p, []).append(p)
-    parts = [f"{top} {len(ps)} 件" if top.endswith("/") else top for top, ps in groups.items()]
+    tops = Counter(p.split("/", 1)[0] + "/" if "/" in p else p for p in paths)
+    parts = [f"{top} {n} 件" if top.endswith("/") else top for top, n in tops.items()]
     return [f"- 未コミット {len(paths)} 件: " + "、".join(parts)]
 
 
