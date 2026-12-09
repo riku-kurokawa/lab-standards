@@ -2,15 +2,9 @@ name: ci
 on: [push, pull_request]
 
 jobs:
-  python:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
-      - run: python3 tools/release.py --check
-      - run: make lint
-      - run: make test-python
-      - name: render template with copier
-        run: |
-          git config --global user.email ci@example.com && git config --global user.name ci
-          make test-template
+      - run: make test

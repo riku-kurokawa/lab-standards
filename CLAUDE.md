@@ -1,30 +1,30 @@
-# lab-standards（本体）のメンテナンス規約
+# lab-standards（本体）を直すときの約束
 
-このリポジトリは複数の研究プロジェクトが継承する標準。変更はすべてのプロジェクトに波及するので、慎重に変える。
-目的は「研究記録が検証可能であること」。Claude に何を打たせないかではなく、成果物（run・データ・文書）が検証できるかに投資する。
+このリポジトリの役目は 3 つだけ: **図の型**（`labkit fig`）、**開発ログ**（`labkit devlog`）、**run の記録**（`labkit run`・`Run`・`save`）。
+複数の研究プロジェクトが使うので、既存の figspec・run の記録・開発ログがそのまま動くように直す。
 
-## 構成と影響範囲
+## 守ること
 
-| 変更する場所 | 影響 | プロジェクトへの反映 |
-|---|---|---|
-| `template/`, `copier.yml` | 新規プロジェクトと `copier update` | `labkit standards template --ref vX.Y.Z` |
-| `labkit/python/` | 来歴・保存・図・check・ゲートの判定（`labkit hook`） | `labkit standards unlink --to vX.Y.Z` |
-| `claude-plugin/` | hooks の入口・skills・agent | `/plugin marketplace update lab-standards` |
+1. **小さく保つ**。足す前に「図の型・開発ログ・run の記録のどれかに要るか」を問う。関門（何かを止める仕組み）・台帳・承認の類は足さない。
+2. **`make test` を通してから commit する**（lint + テスト。図の型を足したら `tests/test_figures.py` の `SPECS` に例を足す）。
+3. **既存の図を変えない既定値にする**。型に option を足すときは、いまの figspec から同じ図が出る値を既定にする。見た目の既定を意図して変えるときは、型の「見た目の決めごと」に理由を 1 行書く。
+4. **互換を壊すとき**（figspec のキー・`labkit` の Python API・コマンド・run の記録の形を変える・消す）は、メジャー版を上げ、`docs/decisions/` に理由を、`CHANGELOG.md` に移行の手順を書く。
 
-## 必ず守ること
+## ブランチと版
 
-1. **main で直接作業しない**。`feat/<名前>` ブランチで作業し、リリース時にマージする。
-2. **小さく保つ**。機能を足すときは、それが無いと成果物が検証できなくなるかを問う。使われていない機能・重複・形骸は削る。
-3. **テストを書いて通す**: `make test`（版の整合 + lint + labkit + 雛形の生成）。hooks の判定は `labkit/python/tests/test_hook.py`。
-4. **後方互換を保つ**。既存プロジェクトの `lab.toml`、figspec、run の meta.json が新しい版でもそのまま動くこと。壊す場合はメジャー版を上げ、`docs/decisions/` に ADR を書き、CHANGELOG に移行手順を書く。
-5. **新しい規約には機械的な検証を付ける**（check のルール、hook、スキーマ）。文章だけの規約を増やさない。check のルールを足したら `check.py` 冒頭と README の表を更新する。
-6. **プロジェクト固有の事情を入れない**。他のプロジェクトで使わないものは、そのプロジェクトの `lab.toml` で例外にする。
-7. **plugin の入口（`claude-plugin/scripts/hook.py`）は標準ライブラリだけ**。判定は labkit に置く（1 か所）。
+- **図の型の見た目の調整・型の追加・文書の直し**は main に直接 commit して push してよい（会話で決めたことをすぐ使い回すため）。
+- **それ以外**（コマンド・API・run の記録・依存の変更）は `feat/<名前>` で作業し、`make test` の後に main へ fast-forward でマージする。
+- **版を出すとき**: `CHANGELOG.md` の先頭に `## vX.Y.Z — YYYY-MM-DD` の節を書き、`src/labkit/_version.py` と `claude-plugin/.claude-plugin/plugin.json` の版をそろえる（テストが照合する）。
+  `make test` → commit → `git tag vX.Y.Z` → `git push origin main --tags`。互換を保つ追加はマイナー、修正だけはパッチ、互換を壊す変更はメジャー。
+  clone を直接参照しているプロジェクト（editable）には commit した時点で効く。タグは版を固定しているプロジェクト向け。
 
-## リリース手順
+## どこを直すか
 
-1. `CHANGELOG.md` の先頭に `## vX.Y.Z — YYYY-MM-DD` の節を書く（追加・変更・移行手順）。
-2. `python tools/release.py X.Y.Z` で全ファイルの版を揃える。
-3. `make test` → commit → `git switch main && git merge --ff-only feat/<名前>` → `git tag vX.Y.Z` → `git push origin main --tags`。
-
-版の付け方: 互換を保つ機能追加はマイナー、修正のみはパッチ、互換を壊す変更はメジャー。
+| 直したいこと | 場所 |
+|---|---|
+| 1 つの型の見た目・option | `src/labkit/figures/templates/<型>.py`（`defaults` と docstring） |
+| 全部の図の見た目 | `src/labkit/figures/style.py` |
+| どの型でも使う option（基準の線・凡例の位置など） | `src/labkit/figures/common.py` |
+| 図の入出力・来歴（figmeta） | `src/labkit/figures/__init__.py` |
+| 開発ログの雛形・自動ブロック | `src/labkit/devlog.py` |
+| Claude への手順 | `claude-plugin/skills/*/SKILL.md`（反映は `/plugin marketplace update lab-standards`） |

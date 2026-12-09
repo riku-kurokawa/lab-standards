@@ -1,0 +1,5 @@
+# labkit が生成。presence・queue・approvals・delegations は手元だけの状態（flows/ は git 管理）
+presence
+queue/
+approvals/
+delegations.json

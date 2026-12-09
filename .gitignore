@@ -4,6 +4,3 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
-
-# ハーネスの手元だけの状態（本体には flow が無いので全部）
-.lab/

@@ -1,0 +1,44 @@
+[project]
+name = "labkit"
+dynamic = ["version"]
+description = "研究用計算プロジェクトの共通の道具: 図の型（labkit fig）・開発ログ（labkit devlog）・run の記録（labkit run）"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy>=1.24",
+  "scipy>=1.10",
+  "pandas>=2.0",
+  "h5py>=3.9",
+  "pyarrow>=14",
+  "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+polars = ["polars>=0.20"]
+dev = ["pytest>=8", "ruff>=0.17"]
+
+[project.scripts]
+labkit = "labkit.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/labkit/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/labkit"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["labkit"]
